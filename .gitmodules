@@ -1,0 +1,3 @@
+[submodule "vendor/AutoAccounting"]
+	path = vendor/AutoAccounting
+	url = https://github.com/AutoAccountingOrg/AutoAccounting.git

@@ -1,0 +1,29 @@
+# Build outputs
+.gradle/
+build/
+*/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Local configuration & signing secrets (NEVER commit keystores!)
+local.properties
+*.jks
+*.keystore
+signing.properties
+keystore.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+*.swp
+*~
+
+# Scratch & temporary test outputs
+.pytest_cache/
+__pycache__/
+*.pyc
+tmp/

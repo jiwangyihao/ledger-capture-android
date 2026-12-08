@@ -1,0 +1,76 @@
+[versions]
+agp = "8.9.3"
+kotlin = "2.3.0"
+ksp = "2.3.0"
+
+coreKtx = "1.17.0"
+appcompat = "1.7.1"
+material = "1.14.0"
+activity = "1.10.1"
+constraintlayout = "2.2.1"
+recyclerview = "1.4.0"
+lifecycle = "2.10.0"
+workManager = "2.10.5"
+room = "2.8.4"
+securityCrypto = "1.1.0-alpha06"
+
+coroutines = "1.10.2"
+okhttp = "4.12.0"
+gson = "2.12.1"
+bouncycastle = "1.80"
+
+# Upstream AutoAccounting (:dex & hooks) dependencies
+xposed = "82"
+dexlib2 = "2.5.2"
+toaster = "12.6"
+xmltojson = "1.5.3"
+
+# Testing
+junit = "4.13.2"
+robolectric = "4.14.1"
+androidxTestCore = "1.6.1"
+mockwebserver = "4.12.0"
+
+[libraries]
+# AndroidX Core & UI
+core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+androidx-activity = { group = "androidx.activity", name = "activity-ktx", version.ref = "activity" }
+androidx-constraintlayout = { group = "androidx.constraintlayout", name = "constraintlayout", version.ref = "constraintlayout" }
+androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "recyclerview" }
+androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
+androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
+
+# Room
+androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
+androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
+androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+
+# Coroutines, Network, JSON, Crypto
+kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
+bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
+
+# Upstream AutoAccounting dependencies (aliases matched to vendor/AutoAccounting/dex)
+xposed = { module = "de.robv.android.xposed:api", version.ref = "xposed" }
+dexlib2 = { module = "org.smali:dexlib2", version.ref = "dexlib2" }
+toaster = { module = "com.github.getActivity:Toaster", version.ref = "toaster" }
+xmltojson = { module = "com.github.smart-fun:XmlToJson", version.ref = "xmltojson" }
+
+# Testing
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCore" }
+okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "mockwebserver" }
+kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
+
+[plugins]
+androidApplication = { id = "com.android.application", version.ref = "agp" }
+androidLibrary = { id = "com.android.library", version.ref = "agp" }
+kotlinAndroid = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlinJvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

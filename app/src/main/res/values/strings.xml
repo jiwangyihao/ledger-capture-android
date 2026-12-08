@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LedgerCapture</string>
+    <string name="xposed_description">极简无损原始交易采集 LSPosed 模块（零分类规则、端到端加密公网上报）</string>
+    <string name="tile_capture_order">抓取订单页</string>
+    <string name="accessibility_service_label">LedgerCapture 订单页无障碍抓取</string>
+    <string name="accessibility_service_description">仅在手动点击「抓取订单页」快捷磁贴时读取当前订单页 UI 树及可选截屏，不在后台持续监听。</string>
+    <string name="notification_listener_label">LedgerCapture 通知无损采集（可选）</string>
+    <string name="bridge_channel_name">本地采集桥接服务</string>
+    <string name="bridge_service_running">本地回环采集桥接运行中 (127.0.0.1:52046)</string>
+
+    <string name="tab_status">状态</string>
+    <string name="tab_events">事件</string>
+    <string name="tab_settings">设置</string>
+</resources>
