@@ -248,9 +248,17 @@ def main() -> None:
     assert json.loads(kt_dec["plaintext_utf8"]) == sample_batch
     print("[PASS] 2/4 Python cryptography encrypt -> Kotlin decrypt & HMAC verify")
 
-    # 3. Track A wire_contract_v1.json vector -> Kotlin decrypt & HMAC verify
-    track_a_vector = Path("/root/dev/projects/personal-ledger/docs/wire_contract_v1.json")
-    if track_a_vector.exists():
+    # 3. Optional Track A wire_contract_v1.json vector (set TRACK_A_REPO env var locally)
+    track_a_env = os.environ.get("TRACK_A_REPO", "").strip()
+    track_a_repo = Path(track_a_env) if track_a_env else None
+    track_a_vector = (track_a_repo / "docs" / "wire_contract_v1.json") if track_a_repo else None
+    has_vector = False
+    if track_a_vector is not None:
+        try:
+            has_vector = track_a_vector.exists()
+        except OSError:
+            has_vector = False
+    if has_vector:
         vec = json.loads(track_a_vector.read_text(encoding="utf-8"))
         kt_vec = run_kotlin_cli(
             classpath,
@@ -268,11 +276,16 @@ def main() -> None:
         assert kt_vec["plaintext_utf8"] == vec["intermediates"]["plaintext_utf8"]
         print("[PASS] 3/4 Track A wire_contract_v1.json -> Kotlin decrypt & HMAC verify")
     else:
-        print("[SKIP] 3/4 Track A wire_contract_v1.json not found on host")
+        print("[SKIP] 3/4 Track A wire_contract_v1.json (set TRACK_A_REPO to enable)")
 
-    # 4. Live import of Track A's actual personal_ledger.crypto_envelope (if present)
-    track_a_repo = Path("/root/dev/projects/personal-ledger")
-    if (track_a_repo / "personal_ledger" / "crypto_envelope.py").exists():
+    # 4. Optional live import of Track A's personal_ledger.crypto_envelope
+    has_track_a_py = False
+    if track_a_repo is not None:
+        try:
+            has_track_a_py = (track_a_repo / "personal_ledger" / "crypto_envelope.py").exists()
+        except OSError:
+            has_track_a_py = False
+    if has_track_a_py:
         sys.path.insert(0, str(track_a_repo))
         from personal_ledger.crypto_envelope import decrypt_envelope, verify_http_signature
 
@@ -294,7 +307,7 @@ def main() -> None:
         assert opened == sample_batch
         print("[PASS] 4/4 Kotlin encrypt -> Track A personal_ledger.crypto_envelope.decrypt_envelope")
     else:
-        print("[SKIP] 4/4 Track A personal_ledger repo not found on host")
+        print("[SKIP] 4/4 Track A personal_ledger repo (set TRACK_A_REPO to enable)")
 
     print("ALL CRYPTO INTEROP CHECKS PASSED!")
 
