@@ -1,6 +1,2 @@
 -keep class top.jwyihao.ledgercapture.crypto.** { *; }
--keep class top.jwyihao.ledgercapture.bridge.** { *; }
--keep class net.ankio.auto.xposed.** { *; }
--keep class net.ankio.auto.http.api.** { *; }
--keep class org.ezbook.server.** { *; }
 -keep class org.bouncycastle.** { *; }

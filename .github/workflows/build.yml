@@ -1,31 +1,18 @@
-name: Build, Test & Upstream Sync Check
+name: Build and test LedgerCapture
 
 on:
   push:
     branches: [ main ]
   pull_request:
     branches: [ main ]
-  schedule:
-    # Weekly Monday 03:00 UTC upstream AutoAccounting compatibility check
-    - cron: '0 3 * * 1'
   workflow_dispatch:
-    inputs:
-      bump_upstream:
-        description: 'Test against latest vendor/AutoAccounting upstream HEAD'
-        required: false
-        default: 'false'
-        type: boolean
-
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository with AutoAccounting submodule
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -50,33 +37,19 @@ jobs:
       - name: Install Python cryptography
         run: pip install --quiet cryptography
 
-      - name: Check upstream AutoAccounting status
-        run: |
-          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.bump_upstream }}" = "true" ]; then
-            git -C vendor/AutoAccounting fetch origin --depth=50
-            UPSTREAM_BRANCH="$(git -C vendor/AutoAccounting remote show origin | sed -n 's/.*HEAD branch: //p')"
-            UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-master}"
-            OLD_SHA="$(git -C vendor/AutoAccounting rev-parse HEAD)"
-            NEW_SHA="$(git -C vendor/AutoAccounting rev-parse "origin/$UPSTREAM_BRANCH")"
-            echo "Submodule pinned: $OLD_SHA | Upstream HEAD: $NEW_SHA"
-            if [ "${{ inputs.bump_upstream }}" = "true" ]; then
-              git -C vendor/AutoAccounting checkout "origin/$UPSTREAM_BRANCH"
-            fi
-          fi
-
-      - name: Run unit tests across all modules
-        run: ./gradlew :wire-crypto:test :upstream-hooks:testDebugUnitTest :app:testDebugUnitTest --no-daemon
+      - name: Test Android payment capture and wire protocol
+        run: ./gradlew :wire-crypto:test :app:testDebugUnitTest --no-daemon
 
       - name: Run bidirectional Kotlin <-> Python crypto interop test
         run: python3 scripts/test-crypto-interop.py
 
-      - name: Build Debug & Release APKs
+      - name: Build debug and unsigned release APKs
         run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ledger-capture-apks
+          name: ledger-capture-ci-apks
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk

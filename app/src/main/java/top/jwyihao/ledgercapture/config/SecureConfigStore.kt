@@ -18,7 +18,6 @@ data class IngestEndpointConfig(
     val hmacSecret: String,
     val deviceId: String,
     val retentionDays: Int,
-    val captureScreenshotOnTile: Boolean,
 ) {
     fun isConfigured(): Boolean {
         return primaryEndpoint.isNotBlank() &&
@@ -54,7 +53,6 @@ class SecureConfigStore(context: Context) {
             hmacSecret = prefs.getString(KEY_HMAC_SECRET, "").orEmpty(),
             deviceId = getOrCreateDeviceId(),
             retentionDays = prefs.getInt(KEY_RETENTION_DAYS, DEFAULT_RETENTION_DAYS),
-            captureScreenshotOnTile = prefs.getBoolean(KEY_CAPTURE_SCREENSHOT, true),
         )
     }
 
@@ -66,7 +64,6 @@ class SecureConfigStore(context: Context) {
         bearerToken: String,
         hmacSecret: String,
         retentionDays: Int = DEFAULT_RETENTION_DAYS,
-        captureScreenshotOnTile: Boolean = true,
     ) {
         prefs.edit {
             putString(KEY_PRIMARY_ENDPOINT, primaryEndpoint.trim())
@@ -76,7 +73,6 @@ class SecureConfigStore(context: Context) {
             putString(KEY_BEARER_TOKEN, bearerToken.trim())
             putString(KEY_HMAC_SECRET, hmacSecret.trim())
             putInt(KEY_RETENTION_DAYS, retentionDays.coerceIn(1, 90))
-            putBoolean(KEY_CAPTURE_SCREENSHOT, captureScreenshotOnTile)
         }
     }
 
@@ -91,7 +87,6 @@ class SecureConfigStore(context: Context) {
                 bearerToken = cfg.bearerToken,
                 hmacSecret = cfg.hmacSecret,
                 retentionDays = current.retentionDays,
-                captureScreenshotOnTile = current.captureScreenshotOnTile,
             )
         }
     }
@@ -106,10 +101,10 @@ class SecureConfigStore(context: Context) {
         return generated
     }
 
-    fun recordUploadSuccess(endpoint: String, accepted: Int, duplicates: Int, nowMs: Long = System.currentTimeMillis()) {
+    fun recordUploadSuccess(accepted: Int, duplicates: Int, nowMs: Long = System.currentTimeMillis()) {
         prefs.edit {
             putLong(KEY_LAST_SUCCESS_MS, nowMs)
-            putString(KEY_LAST_SUCCESS_SUMMARY, "$endpoint (accepted=$accepted, dup=$duplicates)")
+            putString(KEY_LAST_SUCCESS_SUMMARY, "已接收 $accepted 条，重复 $duplicates 条")
             remove(KEY_LAST_ERROR)
         }
     }
@@ -126,14 +121,12 @@ class SecureConfigStore(context: Context) {
     fun getLastError(): String = prefs.getString(KEY_LAST_ERROR, "").orEmpty()
     fun getLastErrorMs(): Long = prefs.getLong(KEY_LAST_ERROR_MS, 0L)
 
-    fun getNotificationAppWhitelist(defaultValue: String): String {
-        return prefs.getString(KEY_NOTIFICATION_APPS, null)?.takeIf { it.isNotBlank() } ?: defaultValue
+    fun addStatusListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
     }
 
-    fun isLoopbackBridgeEnabled(): Boolean = prefs.getBoolean(KEY_LOOPBACK_BRIDGE, false)
-
-    fun setLoopbackBridgeEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_LOOPBACK_BRIDGE, enabled) }
+    fun removeStatusListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
     companion object {
@@ -151,14 +144,11 @@ class SecureConfigStore(context: Context) {
         private const val KEY_HMAC_SECRET = "hmac_secret"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_RETENTION_DAYS = "retention_days"
-        private const val KEY_CAPTURE_SCREENSHOT = "capture_screenshot"
-        private const val KEY_NOTIFICATION_APPS = "notification_apps"
-        private const val KEY_LOOPBACK_BRIDGE = "loopback_bridge"
 
-        private const val KEY_LAST_SUCCESS_MS = "last_success_ms"
-        private const val KEY_LAST_SUCCESS_SUMMARY = "last_success_summary"
-        private const val KEY_LAST_ERROR = "last_error"
-        private const val KEY_LAST_ERROR_MS = "last_error_ms"
+        private const val KEY_LAST_SUCCESS_MS = "payment_last_success_ms"
+        private const val KEY_LAST_SUCCESS_SUMMARY = "payment_last_success_summary"
+        private const val KEY_LAST_ERROR = "payment_last_error"
+        private const val KEY_LAST_ERROR_MS = "payment_last_error_ms"
 
         private fun createPrefs(context: Context): SharedPreferences {
             return runCatching {

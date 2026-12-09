@@ -1,4 +1,0 @@
--keep class net.ankio.auto.xposed.** { *; }
--keep class net.ankio.auto.http.api.** { *; }
--keep class top.jwyihao.ledgercapture.bridge.** { *; }
--keep class org.ezbook.server.** { *; }

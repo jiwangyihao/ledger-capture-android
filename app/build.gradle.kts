@@ -26,8 +26,8 @@ android {
         applicationId = "top.jwyihao.ledgercapture"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -53,6 +53,7 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
         release {
             isMinifyEnabled = false
@@ -60,7 +61,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
         }
     }
 
@@ -101,7 +103,6 @@ android {
 
 dependencies {
     implementation(project(":wire-crypto"))
-    implementation(project(":upstream-hooks"))
 
     implementation(libs.core.ktx)
     implementation(libs.androidx.appcompat)
@@ -120,8 +121,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.gson)
-
-    compileOnly(libs.xposed)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

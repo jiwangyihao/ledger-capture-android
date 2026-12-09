@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PendingRawEventDao {
@@ -17,13 +18,10 @@ interface PendingRawEventDao {
     suspend fun fetchPendingBatch(limit: Int): List<PendingRawEventEntity>
 
     @Query("SELECT COUNT(*) FROM pending_raw_events WHERE status = 'PENDING'")
-    suspend fun countPending(): Int
-
-    @Query("SELECT COUNT(*) FROM pending_raw_events")
-    suspend fun countAll(): Int
+    fun observePendingCount(): Flow<Int>
 
     @Query("SELECT * FROM pending_raw_events ORDER BY captured_at_ms DESC, id DESC LIMIT :limit")
-    suspend fun listRecent(limit: Int = 100): List<PendingRawEventEntity>
+    fun observeRecent(limit: Int = 100): Flow<List<PendingRawEventEntity>>
 
     @Query(
         "UPDATE pending_raw_events SET status = :status, sent_at_ms = :sentAtMs, last_error = NULL WHERE event_hash IN (:hashes)"
@@ -35,10 +33,7 @@ interface PendingRawEventDao {
     )
     suspend fun markFailedAttempt(hashes: List<String>, error: String)
 
-    /**
-     * Prunes ONLY already-delivered (SENT/DUPLICATE) rows older than cutoffMs.
-     * Pending rows are never pruned automatically to guarantee zero data loss.
-     */
+    /** Only acknowledgments are pruned. Pending notices stay queued until confirmed. */
     @Query(
         "DELETE FROM pending_raw_events WHERE status != 'PENDING' AND captured_at_ms < :cutoffMs"
     )

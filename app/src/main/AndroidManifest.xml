@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <queries>
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.eg.android.AlipayGphone" />
+    </queries>
 
     <application
         android:name=".LedgerCaptureApp"
@@ -14,21 +17,15 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.LedgerCapture"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="${usesCleartextTraffic}">
 
-        <!-- LSPosed / Xposed module metadata -->
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="@string/xposed_description" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="82" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope" />
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data android:name="androidx.work.WorkManagerInitializer" tools:node="remove" />
+        </provider>
 
         <activity
             android:name=".ui.MainActivity"
@@ -39,49 +36,10 @@
             </intent-filter>
         </activity>
 
-        <!-- Cross-process raw event bridge for LSPosed hooks -->
-        <provider
-            android:name=".bridge.RawEventBridgeProvider"
-            android:authorities="top.jwyihao.ledgercapture.bridge"
-            android:exported="true" />
-
-        <!-- Optional loopback bridge fallback (127.0.0.1:52046) -->
         <service
-            android:name=".bridge.LocalBridgeService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <!-- Quick Settings Tile: One-tap order page UI tree + screenshot grabber -->
-        <service
-            android:name=".capture.OrderCaptureTileService"
+            android:name=".notification.PaymentNotificationListenerService"
             android:exported="true"
-            android:icon="@drawable/ic_capture_tile"
-            android:label="@string/tile_capture_order"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-        </service>
-
-        <!-- Optional AccessibilityService for non-root lossless UI tree & screenshot capture -->
-        <service
-            android:name=".capture.OrderAccessibilityService"
-            android:exported="true"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/order_accessibility_config" />
-        </service>
-
-        <!-- Optional NotificationListenerService fallback for non-Xposed notification capture -->
-        <service
-            android:name=".bridge.RawNotificationListenerService"
-            android:exported="true"
-            android:label="@string/notification_listener_label"
+            android:description="@string/notification_listener_description"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

@@ -1,72 +1,68 @@
 package top.jwyihao.ledgercapture.data
 
+import android.app.Application
+import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import top.jwyihao.ledgercapture.crypto.WireContract
+import top.jwyihao.ledgercapture.notification.PaymentNotice
+import top.jwyihao.ledgercapture.notification.PaymentNoticeParser
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class RawEventRepositoryTest {
+    private val context = ApplicationProvider.getApplicationContext<Application>()
+    private val time = 1_796_707_660_000L
 
-    private lateinit var db: CaptureDatabase
-    private lateinit var repo: RawEventRepository
-
-    @Before
-    fun setUp() {
-        db = CaptureDatabase.inMemory(ApplicationProvider.getApplicationContext())
-        repo = RawEventRepository(db.pendingRawEventDao())
-    }
-
-    @After
-    fun tearDown() {
-        db.close()
+    @Test
+    fun repeatedNotificationOrTransactionCoalescesAndRefundStaysDistinct() = runTest {
+        val db = CaptureDatabase.inMemory(context)
+        try {
+            val repo = RawEventRepository(db.pendingRawEventDao())
+            val expense = notice(PaymentNotice.Direction.EXPENSE)
+            val hash = repo.enqueuePayment(expense, "notification-1", time, "test-device")
+            assertEquals(hash, repo.enqueuePayment(expense.copy(occurredAtMs = time + 250), "notification-2", time + 250, "test-device"))
+            assertNotEquals(hash, repo.enqueuePayment(expense.copy(direction = PaymentNotice.Direction.REFUND), "notification-3", time, "test-device"))
+            val withoutId = expense.copy(transactionId = null)
+            val notificationHash = repo.enqueuePayment(withoutId, "notification-4", time, "test-device")
+            assertEquals(notificationHash, repo.enqueuePayment(withoutId.copy(occurredAtMs = time + 10), "notification-4", time, "test-device"))
+            assertNotEquals(notificationHash, repo.enqueuePayment(withoutId, "notification-5", time + 10, "test-device"))
+            assertEquals(4, repo.observePendingCount().first())
+            repo.markDelivered(listOf(hash), EventStatus.SENT, time)
+            assertEquals(1, repo.pruneDelivered(retentionDays = 1, nowMs = time + 172_800_000))
+            assertEquals(3, repo.observePendingCount().first())
+        } finally {
+            db.close()
+        }
     }
 
     @Test
-    fun enqueueDeduplicatesByCanonicalEventHashAndNeverPrunesPending() = runTest {
-        val h1 = repo.enqueueRawEvent(
-            source = WireContract.SOURCE_AUTO_HOOK,
-            appPkg = "com.tencent.mm",
-            rawPayload = """{"money":12.50,"shop":"测试商户"}""",
-            capturedAtMs = 1_700_000_000_000L,
-        )
-        val h1Dup = repo.enqueueRawEvent(
-            source = WireContract.SOURCE_AUTO_HOOK,
-            appPkg = "com.tencent.mm",
-            rawPayload = """{"money":12.50,"shop":"测试商户"}""",
-            capturedAtMs = 1_700_000_000_000L,
-        )
-        assertEquals(h1, h1Dup)
-        assertEquals(1, repo.countPending())
-
-        val h2 = repo.enqueueRawEvent(
-            source = WireContract.SOURCE_SMS,
-            appPkg = "com.android.phone",
-            rawPayload = """{"sender":"95555","body":"支出100.00元"}""",
-            capturedAtMs = 1_700_000_010_000L,
-        )
-        assertEquals(2, repo.countPending())
-
-        // Mark h1 as SENT, leave h2 PENDING
-        repo.markDelivered(listOf(h1), EventStatus.SENT, sentAtMs = 1_700_000_020_000L)
-        assertEquals(1, repo.countPending())
-
-        // Prune delivered events older than 1 day relative to a far-future timestamp
-        val pruned = repo.pruneDelivered(retentionDays = 1, nowMs = 1_800_000_000_000L)
-        assertEquals(1, pruned)
-        // Pending h2 MUST still survive!
-        assertEquals(1, repo.countPending())
-        val remaining = repo.fetchPendingBatch(10)
-        assertEquals(1, remaining.size)
-        assertEquals(h2, remaining[0].eventHash)
-        assertTrue(remaining[0].status == EventStatus.PENDING)
+    fun upgradeLeavesLegacyDataOutsideTheNewQueue() = runTest {
+        val legacyDbName = "ledger_capture_raw_queue.db"
+        context.openOrCreateDatabase(legacyDbName, Context.MODE_PRIVATE, null).use { legacy ->
+            legacy.execSQL("CREATE TABLE pending_raw_events (source TEXT, status TEXT, raw_payload TEXT)")
+            legacy.execSQL("INSERT INTO pending_raw_events VALUES ('notification', 'PENDING', 'synthetic legacy payload')")
+        }
+        val repo = RawEventRepository(CaptureDatabase.getInstance(context).pendingRawEventDao())
+        assertTrue(repo.fetchPendingBatch().isEmpty())
+        assertTrue(repo.observeRecent().first().isEmpty())
+        repo.enqueuePayment(notice(PaymentNotice.Direction.EXPENSE), "notification-new", time, "test-device")
+        assertEquals("payment_notification", repo.fetchPendingBatch().single().source)
+        context.openOrCreateDatabase(legacyDbName, Context.MODE_PRIVATE, null).use { legacy ->
+            legacy.rawQuery("SELECT status FROM pending_raw_events", null).use { rows ->
+                assertTrue(rows.moveToFirst())
+                assertEquals("PENDING", rows.getString(0))
+            }
+        }
     }
+
+    private fun notice(direction: PaymentNotice.Direction) =
+        PaymentNotice(PaymentNoticeParser.WECHAT, time, direction, 1234, null, "synthetic-transaction")
 }

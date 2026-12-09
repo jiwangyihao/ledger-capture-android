@@ -10,7 +10,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         app:title="@string/app_name"
-        app:subtitle="极简无损原始事件采集 · E2EE" />
+        app:subtitle="已授权的支付通知 · 加密上报" />
 
     <FrameLayout
         android:layout_width="match_parent"
@@ -47,25 +47,23 @@
                             android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                         <TextView
-                            android:id="@+id/tvLsposedStatus"
+                            android:id="@+id/tvListenerStatus"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="LSPosed 模块状态: 检测中..." />
+                            android:layout_marginTop="8dp" />
 
                         <TextView
-                            android:id="@+id/tvDeviceId"
+                            android:id="@+id/tvPowerStatus"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="设备 ID: -" />
+                            android:layout_marginTop="4dp" />
 
                         <TextView
                             android:id="@+id/tvPendingCount"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="待传队列数: 0" />
+                            android:text="待上报 0 条" />
 
                         <TextView
                             android:id="@+id/tvLastSuccess"
@@ -79,46 +77,48 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="最近错误摘要: 无" />
+                            android:text="最近异常：无" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <LinearLayout
+                <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:layout_marginBottom="12dp">
+                    android:layout_marginBottom="8dp"
+                    android:text="仅处理本机可见且可识别的微信及支付宝支付通知，只上传账本所需的结构字段。暂停采集或撤销通知使用权会暂停上报，待传记录保留在本机。" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnFlushNow"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="8dp"
-                        android:text="立即上报" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTestConnection"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="测试连通" />
-                </LinearLayout>
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchPaymentCapture"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="采集支付通知" />
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnCaptureOrderNow"
+                    android:id="@+id/btnOpenNotificationListener"
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    android:text="手动抓取当前界面（演示/排错）" />
+                    android:text="打开系统通知授权设置" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchLoopbackBridge"
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnOpenPowerSettings"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="启用本地回环兜底服务 (127.0.0.1:52046)" />
+                    android:text="查看本应用的电池和后台设置" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnReconnect"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="请求重新连接监听" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnFlushNow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="立即上报" />
             </LinearLayout>
         </ScrollView>
 
@@ -130,28 +130,13 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <LinearLayout
+            <TextView
+                android:id="@+id/tvEventsHeader"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal"
                 android:padding="12dp"
-                android:gravity="center_vertical">
-
-                <TextView
-                    android:id="@+id/tvEventsHeader"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="本地最近原始事件（只读）"
-                    android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnRefreshEvents"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="刷新" />
-            </LinearLayout>
+                android:text="最近的支付通知记录"
+                android:textAppearance="?attr/textAppearanceTitleSmall" />
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvEvents"
@@ -244,6 +229,8 @@
                         android:id="@+id/etBearerToken"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:saveEnabled="false"
+                        android:importantForAutofill="no"
                         android:inputType="textPassword" />
                 </com.google.android.material.textfield.TextInputLayout>
 
@@ -258,6 +245,8 @@
                         android:id="@+id/etHmacSecret"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:saveEnabled="false"
+                        android:importantForAutofill="no"
                         android:inputType="textPassword" />
                 </com.google.android.material.textfield.TextInputLayout>
 
@@ -274,13 +263,6 @@
                         android:inputType="number" />
                 </com.google.android.material.textfield.TextInputLayout>
 
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchCaptureScreenshot"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    android:text="抓取订单页时附带压缩截屏 (WebP ≤ 400KB)" />
-
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSaveSettings"
                     android:layout_width="match_parent"
@@ -288,28 +270,6 @@
                     android:layout_marginBottom="16dp"
                     android:text="加密保存配置" />
 
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnOpenAccessibility"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="8dp"
-                        android:text="无障碍设置" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnOpenNotificationListener"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="通知使用权" />
-                </LinearLayout>
             </LinearLayout>
         </ScrollView>
     </FrameLayout>

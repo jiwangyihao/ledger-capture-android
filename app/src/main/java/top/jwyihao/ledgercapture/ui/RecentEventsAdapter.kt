@@ -3,6 +3,7 @@ package top.jwyihao.ledgercapture.ui
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
+import top.jwyihao.ledgercapture.data.EventStatus
 import top.jwyihao.ledgercapture.data.PendingRawEventEntity
 import top.jwyihao.ledgercapture.databinding.ItemRawEventBinding
 import java.text.SimpleDateFormat
@@ -31,10 +32,15 @@ class RecentEventsAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
-        holder.binding.tvEventTitle.text = "[${item.status}] ${item.source} · ${item.appPkg}"
+        val wallet = if (item.appPkg == "com.tencent.mm") "微信支付" else "支付宝"
+        val status = when (item.status) {
+            EventStatus.SENT -> "已送达"
+            EventStatus.DUPLICATE -> "服务端已有记录"
+            else -> "待上报"
+        }
+        holder.binding.tvEventTitle.text = "$wallet · $status"
         val ts = timeFmt.format(Date(item.capturedAtMs))
-        val attNote = if (!item.attachmentB64.isNullOrEmpty()) " · ${item.attachmentMime}" else ""
-        holder.binding.tvEventSubtitle.text = "$ts · #${item.eventHash.take(12)}$attNote"
+        holder.binding.tvEventSubtitle.text = "$ts · #${item.eventHash.take(12)}"
         holder.binding.tvEventPreview.text = item.rawPayload.replace('\n', ' ').take(180)
         holder.binding.root.setOnClickListener { onClick(item) }
     }

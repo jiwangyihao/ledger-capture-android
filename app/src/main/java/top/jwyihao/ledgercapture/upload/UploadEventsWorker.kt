@@ -24,6 +24,8 @@ class UploadEventsWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? LedgerCaptureApp ?: return Result.failure()
+        if (!app.captureAccess.canTransfer()) return Result.success()
+        app.captureAccess.requestReconnect()
         val summary = app.uploader.flushPendingBatches()
         return when {
             summary.success -> Result.success()
@@ -47,7 +49,7 @@ class UploadEventsWorker(
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_IMMEDIATE_WORK, ExistingWorkPolicy.REPLACE, req)
+                .enqueueUniqueWork(UNIQUE_IMMEDIATE_WORK, ExistingWorkPolicy.KEEP, req)
         }
 
         fun ensurePeriodicScheduled(context: Context) {

@@ -14,7 +14,8 @@ abstract class CaptureDatabase : RoomDatabase() {
     abstract fun pendingRawEventDao(): PendingRawEventDao
 
     companion object {
-        private const val DB_NAME = "ledger_capture_raw_queue.db"
+        // v0.1.x used ledger_capture_raw_queue.db. Open only the new authorized-notice queue.
+        internal const val DB_NAME = "ledger_capture_payment_queue.db"
 
         @Volatile
         private var instance: CaptureDatabase? = null

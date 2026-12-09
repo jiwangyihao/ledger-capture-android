@@ -23,6 +23,7 @@ object WireContract {
     const val SOURCE_SMS = "sms"
     const val SOURCE_UI_TREE = "ui_tree"
     const val SOURCE_SCREENSHOT = "screenshot"
+    const val SOURCE_PAYMENT_NOTIFICATION = "payment_notification"
 
     val VALID_SOURCES: Set<String> = setOf(
         SOURCE_AUTO_HOOK,
@@ -30,5 +31,6 @@ object WireContract {
         SOURCE_SMS,
         SOURCE_UI_TREE,
         SOURCE_SCREENSHOT,
+        SOURCE_PAYMENT_NOTIFICATION,
     )
 }
