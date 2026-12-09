@@ -8,14 +8,21 @@ import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import net.ankio.auto.xposed.XposedModule
 import top.jwyihao.ledgercapture.LedgerCaptureApp
 import top.jwyihao.ledgercapture.R
 import top.jwyihao.ledgercapture.bridge.LocalBridgeService
+import top.jwyihao.ledgercapture.config.IngestEndpointConfig
 import top.jwyihao.ledgercapture.config.SecureConfigStore
 import top.jwyihao.ledgercapture.data.PendingRawEventEntity
 import top.jwyihao.ledgercapture.databinding.ActivityMainBinding
@@ -28,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var app: LedgerCaptureApp
     private lateinit var eventsAdapter: RecentEventsAdapter
+    private var statusRefreshJob: Job? = null
     private val dateTimeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,12 +50,12 @@ class MainActivity : AppCompatActivity() {
         setupSettingsTab()
 
         loadSettingsIntoViews()
-        refreshStatusAndEvents()
+        observeLiveStatus()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatusAndEvents()
+        app.automaticCapture.refresh()
     }
 
     private fun setupNavigation() {
@@ -71,7 +79,7 @@ class MainActivity : AppCompatActivity() {
                 val msg = if (summary.success) {
                     "上报完成: 发送 ${summary.uploadedEvents} 条 (accepted=${summary.acceptedCount}, dup=${summary.duplicateCount})"
                 } else {
-                    "上报失败: ${summary.error}"
+                    "上报失败: ${safeStatusDetail(summary.error)}"
                 }
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                 refreshStatusAndEvents()
@@ -85,24 +93,22 @@ class MainActivity : AppCompatActivity() {
                 binding.btnTestConnection.isEnabled = true
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle(if (probe.ok) "连通性测试通过" else "连通性测试失败")
-                    .setMessage(probe.detail)
+                    .setMessage(safeStatusDetail(probe.detail))
                     .setPositiveButton("确定", null)
                     .show()
                 refreshStatusAndEvents()
             }
         }
 
-        binding.btnCaptureOrderNow.setOnClickListener {
-            lifecycleScope.launch {
-                val outcome = app.orderPageGrabber.captureCurrentOrderPage(trigger = "manual_button")
-                val msg = if (outcome.ok) {
-                    "抓取成功 (${outcome.method}): ${outcome.appPackage}"
-                } else {
-                    outcome.error ?: "抓取失败"
-                }
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                refreshStatusAndEvents()
+        binding.switchAutomaticCapture.isChecked = app.automaticCapture.isEnabled()
+        binding.switchAutomaticCapture.setOnCheckedChangeListener { _, enabled ->
+            if (enabled != app.automaticCapture.isEnabled()) {
+                app.automaticCapture.setEnabled(enabled)
             }
+        }
+        binding.btnRefreshRoot.setOnClickListener {
+            app.automaticCapture.refresh()
+            refreshStatusAndEvents()
         }
 
         binding.switchLoopbackBridge.isChecked = app.configStore.isLoopbackBridgeEnabled()
@@ -144,9 +150,6 @@ class MainActivity : AppCompatActivity() {
             refreshStatusAndEvents()
         }
 
-        binding.btnOpenAccessibility.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
         binding.btnOpenNotificationListener.setOnClickListener {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
@@ -164,36 +167,81 @@ class MainActivity : AppCompatActivity() {
         binding.switchCaptureScreenshot.isChecked = cfg.captureScreenshotOnTile
     }
 
+    private fun observeLiveStatus() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    app.automaticCapture.state.collect { state ->
+                        binding.switchAutomaticCapture.isChecked = app.automaticCapture.isEnabled()
+                        binding.tvRootStatus.text = getString(
+                            when (state.rootGranted) {
+                                true -> R.string.root_status_granted
+                                false -> R.string.root_status_required
+                                null -> R.string.root_status_checking
+                            },
+                        )
+                        binding.tvDaemonStatus.setText(
+                            if (state.running) R.string.capture_daemon_running else R.string.capture_daemon_stopped,
+                        )
+                        binding.tvCaptureDetail.text = getString(
+                            R.string.capture_detail,
+                            safeStatusDetail(state.detail),
+                        )
+                    }
+                }
+                while (isActive) {
+                    if (binding.panelStatus.visibility == View.VISIBLE || binding.panelEvents.visibility == View.VISIBLE) {
+                        refreshStatusAndEvents()
+                        app.automaticCapture.refresh()
+                    }
+                    delay(3_000L)
+                }
+            }
+        }
+    }
+
     private fun refreshStatusAndEvents() {
+        if (statusRefreshJob?.isActive == true) return
         val active = runCatching { XposedModule.active() }.getOrDefault(false)
         val cfg = app.configStore.loadConfig()
-        binding.tvLsposedStatus.text = if (active) {
-            "LSPosed 模块状态: 已激活"
-        } else {
-            "LSPosed 模块状态: 未激活（请在 LSPosed 中勾选作用域并重启目标应用）"
-        }
+        binding.tvLsposedStatus.setText(
+            if (active) R.string.lsposed_self_active else R.string.lsposed_self_inactive,
+        )
         binding.tvDeviceId.text = "设备 ID: ${cfg.deviceId}"
 
         val lastSuccessMs = app.configStore.getLastSuccessMs()
         binding.tvLastSuccess.text = if (lastSuccessMs > 0L) {
-            "最近上报成功: ${dateTimeFmt.format(Date(lastSuccessMs))} · ${app.configStore.getLastSuccessSummary()}"
+            "最近上报成功: ${dateTimeFmt.format(Date(lastSuccessMs))} · ${safeStatusDetail(app.configStore.getLastSuccessSummary(), cfg)}"
         } else {
             "最近上报成功: 暂无"
         }
         val lastErr = app.configStore.getLastError()
         binding.tvLastError.text = if (lastErr.isNotBlank()) {
-            "最近错误摘要: $lastErr"
+            "最近错误摘要: ${safeStatusDetail(lastErr, cfg)}"
         } else {
             "最近错误摘要: 无"
         }
 
-        lifecycleScope.launch {
+        statusRefreshJob = lifecycleScope.launch {
             val pending = app.repository.countPending()
-            val recent = app.repository.listRecent(100)
-            binding.tvPendingCount.text = "待传队列数: $pending (本地缓存总计 ${recent.size} 条)"
-            binding.tvEventsHeader.text = "本地最近原始事件（只读，显示 ${recent.size} 条）"
-            eventsAdapter.submitList(recent)
+            binding.tvPendingCount.text = "待传队列数: $pending"
+            if (binding.panelEvents.visibility == View.VISIBLE) {
+                val recent = app.repository.listRecent(100)
+                binding.tvEventsHeader.text = "本地最近原始事件（只读，显示 ${recent.size} 条）"
+                eventsAdapter.submitList(recent)
+            }
         }
+    }
+
+    private fun safeStatusDetail(
+        value: String?,
+        config: IngestEndpointConfig = app.configStore.loadConfig(),
+    ): String {
+        var detail = value.orEmpty()
+        for (privateValue in arrayOf(config.bearerToken, config.hmacSecret, config.primaryEndpoint, config.backupEndpoint)) {
+            if (privateValue.isNotBlank()) detail = detail.replace(privateValue, "[已隐藏]")
+        }
+        return detail.take(600).ifBlank { "暂无详情" }
     }
 
     private fun showImportPairingDialog() {
@@ -211,9 +259,9 @@ class MainActivity : AppCompatActivity() {
                 val res = app.configStore.importPairingJson(raw)
                 res.onSuccess {
                     loadSettingsIntoViews()
-                    Toast.makeText(this, "配对导入成功 (kid=${it.kid})", Toast.LENGTH_LONG).show()
-                }.onFailure { err ->
-                    Toast.makeText(this, "导入失败: ${err.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "配对导入成功", Toast.LENGTH_LONG).show()
+                }.onFailure {
+                    Toast.makeText(this, "导入失败：请检查 JSON 格式、密钥及必填字段", Toast.LENGTH_LONG).show()
                 }
             }
             .setNegativeButton("取消", null)
@@ -227,7 +275,7 @@ class MainActivity : AppCompatActivity() {
             appendLine("App: ${event.appPkg}")
             appendLine("Captured: ${dateTimeFmt.format(Date(event.capturedAtMs))} (${event.capturedAtMs})")
             appendLine("Hash: ${event.eventHash}")
-            if (!event.lastError.isNullOrBlank()) appendLine("LastError: ${event.lastError}")
+            if (!event.lastError.isNullOrBlank()) appendLine("LastError: ${safeStatusDetail(event.lastError)}")
             if (!event.attachmentB64.isNullOrEmpty()) {
                 appendLine("Attachment: ${event.attachmentMime} (${event.attachmentB64.length} b64u chars)")
             }

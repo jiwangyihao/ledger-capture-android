@@ -29,4 +29,11 @@ class UiTreeSerializerTest {
         assertEquals("uiautomator_xml_tree_v1", parsed.get("format").asString)
         assertEquals("com.taobao.taobao", parsed.get("package_name").asString)
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsDeepTreesInsteadOfSilentlyTruncatingOrderItems() {
+        val xml = "<hierarchy>" + "<node package='com.taobao.taobao'>".repeat(50) +
+            "<node text='实付款 ¥128.50'/>" + "</node>".repeat(50) + "</hierarchy>"
+        UiTreeSerializer.fromUiAutomatorXml(xml)
+    }
 }

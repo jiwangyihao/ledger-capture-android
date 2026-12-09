@@ -1,109 +1,77 @@
 package top.jwyihao.ledgercapture.capture
 
+import android.content.Context
 import com.google.gson.JsonObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import top.jwyihao.ledgercapture.config.SecureConfigStore
 import top.jwyihao.ledgercapture.crypto.WireContract
 import top.jwyihao.ledgercapture.data.RawEventRepository
 
-/**
- * Unified orchestrator for one-tap order detail page capture (Taobao, JD, Meituan, PDD,
- * Ele.me, Douyin, etc.). Prefers AccessibilityService when enabled and falls back to Root.
- */
+/** Root-only order capture; existing raw hooks and wire events are unchanged. */
 class OrderPageGrabber(
     private val repository: RawEventRepository,
     private val configStore: SecureConfigStore,
+    private val context: Context,
 ) {
-    data class GrabOutcome(
-        val ok: Boolean,
-        val method: String,
-        val appPackage: String,
-        val uiTreeHash: String?,
-        val screenshotHash: String?,
-        val screenshotBytes: Int,
-        val error: String? = null,
-    )
+    private val captureLock = Mutex()
+    private val attachmentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    suspend fun captureCurrentOrderPage(trigger: String): GrabOutcome {
-        val nowMs = System.currentTimeMillis()
-        val includeScreenshot = configStore.loadConfig().captureScreenshotOnTile
+    data class GrabOutcome(val ok: Boolean, val uiTreeHash: String? = null)
 
-        val a11y = OrderAccessibilityService.instance
-        val a11yTree = a11y?.captureActiveUiTree()
-
-        val (method, tree) = if (a11yTree != null) {
-            "accessibility" to a11yTree
-        } else {
-            val rootTree = RootOrderGrabber.dumpUiTreeViaRoot().getOrElse { err ->
-                return GrabOutcome(
-                    ok = false,
-                    method = "none",
-                    appPackage = "unknown",
-                    uiTreeHash = null,
-                    screenshotHash = null,
-                    screenshotBytes = 0,
-                    error = "无障碍未开启且 Root 抓取失败: ${err.message}",
-                )
-            }
-            "root_uiautomator" to rootTree
-        }
-
-        val uiMeta = JsonObject().apply {
-            addProperty("capture_method", method)
-            addProperty("trigger", trigger)
+    suspend fun acceptRootTree(
+        tree: UiTreeSerializer.SerializedUiTree,
+        capturedAtMs: Long,
+    ): GrabOutcome = captureLock.withLock {
+        if (!configStore.isAutomaticCaptureEnabled()) return@withLock GrabOutcome(true)
+        val content = OrderPagePolicy.analyze(tree) ?: return@withLock GrabOutcome(true)
+        val meta = JsonObject().apply {
+            addProperty("capture_method", "root_ui_automation")
+            addProperty("trigger", "root_window_event")
             addProperty("node_count", tree.nodeCount)
+            addProperty("content_sha256", content.hash)
+            addProperty("page_kind", content.pageKind)
         }.toString()
-
-        val uiTreeHash = repository.enqueueRawEvent(
-            source = WireContract.SOURCE_UI_TREE,
+        val eventHash = repository.enqueueOrderTreeIfNew(
+            contentHash = content.hash,
             appPkg = tree.appPackage,
-            rawPayload = tree.json,
-            capturedAtMs = nowMs,
-            metaJson = uiMeta,
-        )
+            rawPayload = content.payload,
+            capturedAtMs = capturedAtMs,
+            metaJson = meta,
+        ) ?: return@withLock GrabOutcome(true)
 
-        var screenshotHash: String? = null
-        var screenshotSize = 0
-        if (includeScreenshot) {
-            val webpBytes = if (method == "accessibility" && a11y != null) {
-                a11y.captureScreenshotWebp() ?: RootOrderGrabber.captureScreenshotWebpViaRoot().getOrNull()
-            } else {
-                RootOrderGrabber.captureScreenshotWebpViaRoot().getOrNull()
-            }
-
-            if (webpBytes != null && webpBytes.isNotEmpty()) {
-                screenshotSize = webpBytes.size
-                val shotMeta = JsonObject().apply {
-                    addProperty("capture_method", method)
-                    addProperty("trigger", trigger)
-                    addProperty("paired_ui_tree_hash", uiTreeHash)
-                    addProperty("bytes", webpBytes.size)
-                }.toString()
-                val shotPayload = JsonObject().apply {
-                    addProperty("paired_ui_tree_hash", uiTreeHash)
-                    addProperty("package_name", tree.appPackage)
-                    addProperty("mime", "image/webp")
-                    addProperty("bytes", webpBytes.size)
-                }.toString()
-
-                screenshotHash = repository.enqueueRawEvent(
-                    source = WireContract.SOURCE_SCREENSHOT,
-                    appPkg = tree.appPackage,
-                    rawPayload = shotPayload,
-                    capturedAtMs = nowMs + 1L,
-                    metaJson = shotMeta,
-                    attachmentBytes = webpBytes,
-                    attachmentMime = "image/webp",
-                )
-            }
+        if (configStore.isAutomaticCaptureEnabled() && configStore.loadConfig().captureScreenshotOnTile) {
+            // Return the durable tree receipt before the daemon services our screenshot callback.
+            attachmentScope.launch { captureScreenshot(tree.appPackage, content.hash, eventHash, capturedAtMs) }
         }
+        GrabOutcome(true, eventHash)
+    }
 
-        return GrabOutcome(
-            ok = true,
-            method = method,
-            appPackage = tree.appPackage,
-            uiTreeHash = uiTreeHash,
-            screenshotHash = screenshotHash,
-            screenshotBytes = screenshotSize,
+    private suspend fun captureScreenshot(packageName: String, contentHash: String, eventHash: String, capturedAtMs: Long) {
+        if (!configStore.isAutomaticCaptureEnabled()) return
+        // Root checks screen/keyguard, package and the exact order content before AND after capture.
+        val screenshot = RootCaptureRuntime.captureScreenshotForPackageViaRoot(context, packageName, contentHash).getOrNull() ?: return
+        if (!configStore.isAutomaticCaptureEnabled()) return
+        repository.enqueueRawEvent(
+            source = WireContract.SOURCE_SCREENSHOT,
+            appPkg = packageName,
+            rawPayload = JsonObject().apply {
+                addProperty("paired_ui_tree_hash", eventHash)
+                addProperty("package_name", packageName)
+                addProperty("mime", "image/webp")
+                addProperty("bytes", screenshot.size)
+            }.toString(),
+            capturedAtMs = capturedAtMs,
+            metaJson = JsonObject().apply {
+                addProperty("capture_method", "root_ui_automation")
+                addProperty("paired_ui_tree_hash", eventHash)
+            }.toString(),
+            attachmentBytes = screenshot,
+            attachmentMime = "image/webp",
         )
     }
 }

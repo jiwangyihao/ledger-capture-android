@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".LedgerCaptureApp"
@@ -51,31 +52,15 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Quick Settings Tile: One-tap order page UI tree + screenshot grabber -->
-        <service
-            android:name=".capture.OrderCaptureTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_capture_tile"
-            android:label="@string/tile_capture_order"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+        <!-- Root companion wakeup; no AccessibilityService or per-order tile. -->
+        <receiver
+            android:name=".capture.CaptureWakeReceiver"
+            android:exported="true">
             <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
-        </service>
-
-        <!-- Optional AccessibilityService for non-root lossless UI tree & screenshot capture -->
-        <service
-            android:name=".capture.OrderAccessibilityService"
-            android:exported="true"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/order_accessibility_config" />
-        </service>
+        </receiver>
 
         <!-- Optional NotificationListenerService fallback for non-Xposed notification capture -->
         <service

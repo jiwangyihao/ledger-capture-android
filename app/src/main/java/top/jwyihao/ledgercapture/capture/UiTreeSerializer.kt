@@ -26,8 +26,10 @@ object UiTreeSerializer {
         var topPkg = root.packageName?.toString().orEmpty()
 
         fun walk(node: AccessibilityNodeInfo, depth: Int): JsonObject {
+            require(depth <= MAX_DEPTH) { "UI tree depth limit exceeded" }
             count++
             val pkg = node.packageName?.toString().orEmpty()
+            require(pkg.isBlank() || topPkg.isBlank() || pkg == topPkg) { "UI tree mixed packages" }
             if (topPkg.isEmpty() && pkg.isNotEmpty()) topPkg = pkg
 
             val rect = Rect()
@@ -43,11 +45,16 @@ object UiTreeSerializer {
                 if (node.isClickable) addProperty("clickable", true)
             }
 
-            if (depth < MAX_DEPTH && node.childCount > 0) {
+            if (node.childCount > 0) {
                 val children = JsonArray()
                 for (i in 0 until node.childCount) {
-                    val child = node.getChild(i) ?: continue
-                    children.add(walk(child, depth + 1))
+                    val child = requireNotNull(node.getChild(i)) { "UI tree changed during capture" }
+                    try {
+                        children.add(walk(child, depth + 1))
+                    } finally {
+                        @Suppress("DEPRECATION")
+                        child.recycle()
+                    }
                 }
                 if (children.size() > 0) {
                     obj.add("children", children)
@@ -56,10 +63,11 @@ object UiTreeSerializer {
             return obj
         }
 
+        val tree = walk(root, 0)
         val rootJson = JsonObject().apply {
             addProperty("format", "accessibility_tree_v1")
             addProperty("package_name", topPkg)
-            add("root", walk(root, 0))
+            add("root", tree)
             addProperty("node_count", count)
         }
         return SerializedUiTree(
@@ -94,6 +102,7 @@ object UiTreeSerializer {
         val packageCounts = linkedMapOf<String, Int>()
 
         fun walkElement(el: Element, depth: Int): JsonObject {
+            require(depth <= MAX_DEPTH) { "UI tree depth limit exceeded" }
             count++
             val pkg = el.getAttribute("package")
             if (pkg.isNotBlank() && pkg != "com.android.systemui") {
@@ -110,7 +119,7 @@ object UiTreeSerializer {
                 if (el.getAttribute("clickable") == "true") addProperty("clickable", true)
             }
 
-            if (depth < MAX_DEPTH) {
+            run {
                 val children = JsonArray()
                 val childNodes = el.childNodes
                 for (i in 0 until childNodes.length) {

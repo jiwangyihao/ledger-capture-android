@@ -51,7 +51,28 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:text="LSPosed 模块状态: 检测中..." />
+                            android:text="@string/lsposed_checking" />
+
+                        <TextView
+                            android:id="@+id/tvRootStatus"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/root_status_checking" />
+
+                        <TextView
+                            android:id="@+id/tvDaemonStatus"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/capture_daemon_checking" />
+
+                        <TextView
+                            android:id="@+id/tvCaptureDetail"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/capture_detail_checking" />
 
                         <TextView
                             android:id="@+id/tvDeviceId"
@@ -106,13 +127,31 @@
                         android:text="测试连通" />
                 </LinearLayout>
 
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchAutomaticCapture"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/automatic_capture_label" />
+
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnCaptureOrderNow"
+                    android:id="@+id/btnRefreshRoot"
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:text="@string/refresh_root_label" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:layout_marginBottom="12dp"
-                    android:text="手动抓取当前界面（演示/排错）" />
+                    android:text="@string/automatic_capture_prerequisites" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:text="@string/automatic_capture_limitations" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchLoopbackBridge"
@@ -279,7 +318,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="12dp"
-                    android:text="抓取订单页时附带压缩截屏 (WebP ≤ 400KB)" />
+                    android:text="@string/automatic_capture_screenshot" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSaveSettings"
@@ -288,28 +327,12 @@
                     android:layout_marginBottom="16dp"
                     android:text="加密保存配置" />
 
-                <LinearLayout
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnOpenNotificationListener"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnOpenAccessibility"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="8dp"
-                        android:text="无障碍设置" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnOpenNotificationListener"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="通知使用权" />
-                </LinearLayout>
+                    android:text="通知使用权（可选）" />
             </LinearLayout>
         </ScrollView>
     </FrameLayout>

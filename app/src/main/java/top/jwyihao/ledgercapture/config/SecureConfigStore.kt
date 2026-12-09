@@ -111,6 +111,7 @@ class SecureConfigStore(context: Context) {
             putLong(KEY_LAST_SUCCESS_MS, nowMs)
             putString(KEY_LAST_SUCCESS_SUMMARY, "$endpoint (accepted=$accepted, dup=$duplicates)")
             remove(KEY_LAST_ERROR)
+            remove("payment_last_error")
         }
     }
 
@@ -121,10 +122,10 @@ class SecureConfigStore(context: Context) {
         }
     }
 
-    fun getLastSuccessMs(): Long = prefs.getLong(KEY_LAST_SUCCESS_MS, 0L)
-    fun getLastSuccessSummary(): String = prefs.getString(KEY_LAST_SUCCESS_SUMMARY, "").orEmpty()
-    fun getLastError(): String = prefs.getString(KEY_LAST_ERROR, "").orEmpty()
-    fun getLastErrorMs(): Long = prefs.getLong(KEY_LAST_ERROR_MS, 0L)
+    fun getLastSuccessMs(): Long = prefs.getLong(KEY_LAST_SUCCESS_MS, prefs.getLong("payment_last_success_ms", 0L))
+    fun getLastSuccessSummary(): String = prefs.getString(KEY_LAST_SUCCESS_SUMMARY, prefs.getString("payment_last_success_summary", "")).orEmpty()
+    fun getLastError(): String = prefs.getString(KEY_LAST_ERROR, prefs.getString("payment_last_error", "")).orEmpty()
+    fun getLastErrorMs(): Long = prefs.getLong(KEY_LAST_ERROR_MS, prefs.getLong("payment_last_error_ms", 0L))
 
     fun getNotificationAppWhitelist(defaultValue: String): String {
         return prefs.getString(KEY_NOTIFICATION_APPS, null)?.takeIf { it.isNotBlank() } ?: defaultValue
@@ -134,6 +135,12 @@ class SecureConfigStore(context: Context) {
 
     fun setLoopbackBridgeEnabled(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_LOOPBACK_BRIDGE, enabled) }
+    }
+
+    fun isAutomaticCaptureEnabled(): Boolean = prefs.getBoolean("automatic_root_capture", true)
+
+    fun setAutomaticCaptureEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean("automatic_root_capture", enabled) }
     }
 
     companion object {

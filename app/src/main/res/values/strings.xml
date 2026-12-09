@@ -2,9 +2,6 @@
 <resources>
     <string name="app_name">LedgerCapture</string>
     <string name="xposed_description">极简无损原始交易采集 LSPosed 模块（零分类规则、端到端加密公网上报）</string>
-    <string name="tile_capture_order">抓取订单页</string>
-    <string name="accessibility_service_label">LedgerCapture 订单页无障碍抓取</string>
-    <string name="accessibility_service_description">仅在手动点击「抓取订单页」快捷磁贴时读取当前订单页 UI 树及可选截屏，不在后台持续监听。</string>
     <string name="notification_listener_label">LedgerCapture 通知无损采集（可选）</string>
     <string name="bridge_channel_name">本地采集桥接服务</string>
     <string name="bridge_service_running">本地回环采集桥接运行中 (127.0.0.1:52046)</string>
@@ -12,4 +9,21 @@
     <string name="tab_status">状态</string>
     <string name="tab_events">事件</string>
     <string name="tab_settings">设置</string>
+
+    <string name="automatic_capture_label">自动采集订单页</string>
+    <string name="refresh_root_label">刷新状态 / 检测 Root</string>
+    <string name="root_status_checking">Root 授权：检测中</string>
+    <string name="root_status_granted">Root 授权：最近一次已验证；当前运行情况见下方</string>
+    <string name="root_status_required">Root 授权：尚未确认授权，请查看下方详情及 KSU 授权记录</string>
+    <string name="capture_daemon_checking">Root 采集守护进程：检测中</string>
+    <string name="capture_daemon_running">Root 采集守护进程：运行中</string>
+    <string name="capture_daemon_stopped">Root 采集守护进程：未运行</string>
+    <string name="capture_detail_checking">采集详情：检测中</string>
+    <string name="capture_detail">采集详情：%1$s</string>
+    <string name="lsposed_checking">LSPosed 本应用作用域：检测中</string>
+    <string name="lsposed_self_active">LSPosed 本应用作用域：已激活（不代表 system_server 已激活）</string>
+    <string name="lsposed_self_inactive">LSPosed 本应用作用域：未检测到激活；请启用模块、本应用作用域并重启本应用</string>
+    <string name="automatic_capture_prerequisites">首次设置：在 KSU 中为本应用授予一次 Root 权限；在 LSPosed 中启用本模块的既有作用域：系统框架（android）、电话（com.android.phone）、微信、支付宝及本应用。系统框架作用域更改后请重启设备，其余目标请重启应用。这里的本应用激活检测不能确认 system_server 激活情况。之后启用自动采集即可，无需为每笔订单点击操作，也无需开启系统无障碍服务。不要给购物应用增加 LSPosed 作用域。</string>
+    <string name="automatic_capture_limitations">自动采集仅处理支持的购物应用订单页。应用或 WebView 可能不开放完整界面内容，因此不保证所有订单内容均可读取；无法读取的内容不会伪造补齐。Root 守护进程运行不代表已识别或已上传订单，请结合事件与上报状态查看。</string>
+    <string name="automatic_capture_screenshot">自动采集订单页时附带压缩截屏（WebP ≤ 400KB）</string>
 </resources>

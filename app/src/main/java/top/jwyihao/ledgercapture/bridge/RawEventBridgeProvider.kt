@@ -4,10 +4,12 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
 import kotlinx.coroutines.runBlocking
 import org.ezbook.server.constant.Setting
 import top.jwyihao.ledgercapture.LedgerCaptureApp
+import top.jwyihao.ledgercapture.capture.UiTreeSerializer
 
 /**
  * Cross-process ContentProvider receiving 100% lossless raw payloads from
@@ -30,6 +32,39 @@ class RawEventBridgeProvider : ContentProvider() {
         return when (method) {
             HookBridgeContract.METHOD_PING -> Bundle().apply {
                 putBoolean(HookBridgeContract.RESULT_OK, true)
+            }
+
+            HookBridgeContract.METHOD_GET_CAPTURE_STATE -> rootCall {
+                Bundle().apply {
+                    putBoolean(HookBridgeContract.RESULT_OK, true)
+                    putBoolean(HookBridgeContract.EXTRA_ENABLED, app?.configStore?.isAutomaticCaptureEnabled() == true)
+                }
+            }
+
+            HookBridgeContract.METHOD_ROOT_HEARTBEAT -> rootCall {
+                app?.automaticCapture?.onRootHeartbeat(extras?.getString(HookBridgeContract.RESULT_ERROR))
+                Bundle().apply { putBoolean(HookBridgeContract.RESULT_OK, app != null) }
+            }
+
+            HookBridgeContract.METHOD_ORDER_TREE -> rootCall {
+                requireNotNull(app) { "missing_app" }
+                requireNotNull(extras) { "missing_tree" }
+                val raw = extras.getString(HookBridgeContract.EXTRA_RAW_PAYLOAD).orEmpty()
+                require(raw.length <= 192 * 1024) { "tree_ipc_limit" }
+                val result = runBlocking {
+                    app.orderPageGrabber.acceptRootTree(
+                        UiTreeSerializer.SerializedUiTree(
+                            appPackage = extras.getString(HookBridgeContract.EXTRA_APP_PKG).orEmpty(),
+                            json = raw,
+                            nodeCount = extras.getInt(HookBridgeContract.EXTRA_NODE_COUNT),
+                        ),
+                        capturedAtMs = extras.getLong(HookBridgeContract.EXTRA_CAPTURED_AT_MS, System.currentTimeMillis()),
+                    )
+                }
+                Bundle().apply {
+                    putBoolean(HookBridgeContract.RESULT_OK, result.ok)
+                    putString(HookBridgeContract.RESULT_EVENT_HASH, result.uiTreeHash)
+                }
             }
 
             HookBridgeContract.METHOD_GET_SETTING -> {
@@ -70,6 +105,7 @@ class RawEventBridgeProvider : ContentProvider() {
                             metaJson = metaJson,
                         )
                     }
+                    app.automaticCapture.onHookEvent()
                     Bundle().apply {
                         putBoolean(HookBridgeContract.RESULT_OK, true)
                         putString(HookBridgeContract.RESULT_EVENT_HASH, hash)
@@ -85,6 +121,21 @@ class RawEventBridgeProvider : ContentProvider() {
             else -> Bundle().apply {
                 putBoolean(HookBridgeContract.RESULT_OK, false)
                 putString(HookBridgeContract.RESULT_ERROR, "unknown_method:$method")
+            }
+        }
+    }
+
+    /** New privileged capture methods are never callable by arbitrary installed apps. */
+    private inline fun rootCall(block: () -> Bundle): Bundle {
+        if (Binder.getCallingUid() != 0) return Bundle().apply {
+            putBoolean(HookBridgeContract.RESULT_OK, false)
+            putString(HookBridgeContract.RESULT_ERROR, "root_caller_required")
+        }
+        return runCatching(block).getOrElse {
+            (context?.applicationContext as? LedgerCaptureApp)?.automaticCapture?.recordCaptureError(it.javaClass.simpleName)
+            Bundle().apply {
+                putBoolean(HookBridgeContract.RESULT_OK, false)
+                putString(HookBridgeContract.RESULT_ERROR, it.javaClass.simpleName)
             }
         }
     }

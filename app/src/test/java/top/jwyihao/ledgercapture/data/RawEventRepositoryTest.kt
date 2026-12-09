@@ -1,6 +1,8 @@
 package top.jwyihao.ledgercapture.data
 
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -13,7 +15,7 @@ import org.robolectric.annotation.Config
 import top.jwyihao.ledgercapture.crypto.WireContract
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = android.app.Application::class)
 class RawEventRepositoryTest {
 
     private lateinit var db: CaptureDatabase
@@ -68,5 +70,30 @@ class RawEventRepositoryTest {
         assertEquals(1, remaining.size)
         assertEquals(h2, remaining[0].eventHash)
         assertTrue(remaining[0].status == EventStatus.PENDING)
+    }
+
+    @Test
+    fun contentDedupSurvivesNewTimestampsConcurrentCallbacksAndQueuePruning() = runTest {
+        val hashes = (0 until 8).map { index ->
+            async {
+                RawEventRepository(db.pendingRawEventDao()).enqueueOrderTreeIfNew(
+                    contentHash = "stable-order-content",
+                    appPkg = "com.taobao.taobao",
+                    rawPayload = "订单号 123 实付款 ¥128.50",
+                    capturedAtMs = 1_700_000_000_000L + index,
+                    metaJson = "{}",
+                )
+            }
+        }.awaitAll().filterNotNull()
+        assertEquals(1, hashes.size)
+        assertEquals(1, repo.countPending())
+        val queued = repo.fetchPendingBatch().single()
+        assertEquals("订单号 123 实付款 ¥128.50", queued.rawPayload)
+        repo.markDelivered(hashes, EventStatus.SENT)
+        assertEquals(1, repo.pruneDelivered(1, 1_800_000_000_000L))
+        assertEquals(null, repo.enqueueOrderTreeIfNew("stable-order-content", "com.taobao.taobao", queued.rawPayload, 1_800_000_000_001L, "{}"))
+        assertEquals(0, repo.countPending())
+        assertTrue(repo.enqueueOrderTreeIfNew("different-order", "com.taobao.taobao", "订单号 124 实付款 ¥128.50", 1_800_000_000_002L, "{}") != null)
+        assertEquals(1, repo.countPending())
     }
 }

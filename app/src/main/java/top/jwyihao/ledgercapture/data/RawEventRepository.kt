@@ -58,6 +58,35 @@ class RawEventRepository(
         return eventHash
     }
 
+    /** Content receipt and outbox row commit atomically, including after process death. */
+    suspend fun enqueueOrderTreeIfNew(
+        contentHash: String,
+        appPkg: String,
+        rawPayload: String,
+        capturedAtMs: Long,
+        metaJson: String,
+    ): String? {
+        val eventHash = WireEnvelopeCrypto.computeCanonicalEventHash(
+            source = WireContract.SOURCE_UI_TREE,
+            appPkg = appPkg,
+            capturedAtMs = capturedAtMs,
+            rawPayload = rawPayload,
+        )
+        val inserted = dao.insertOrderIfNew(
+            PendingRawEventEntity(
+                eventHash = eventHash,
+                source = WireContract.SOURCE_UI_TREE,
+                appPkg = appPkg,
+                capturedAtMs = capturedAtMs,
+                rawPayload = rawPayload,
+                metaJson = normalizeMetaJson(metaJson),
+            ),
+            CapturedOrderContentEntity(contentHash, eventHash),
+        )
+        if (inserted) onEventEnqueued?.invoke()
+        return eventHash.takeIf { inserted }
+    }
+
     suspend fun fetchPendingBatch(limit: Int = WireContract.DEFAULT_BATCH_SIZE): List<PendingRawEventEntity> {
         return dao.fetchPendingBatch(limit.coerceIn(1, WireContract.MAX_EVENTS_PER_BATCH))
     }

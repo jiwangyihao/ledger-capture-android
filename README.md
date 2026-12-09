@@ -11,9 +11,11 @@
 2. **手机端 100% 无损原始采集 + 离线出队队列**
    - 捕获微信 WCDB / 转账 / 红包 / 网页、支付宝 SyncMessage / MessageBox / WebView、系统通知、短信的原始载荷，计算规范 SHA-256 `event_hash`，落本地 Room SQLite（`pending_raw_events`）。
    - 未确认送达的事件永不自动清理；已确认事件按可配置天数（默认 7 天）本地保留以便只读查看排错。
-3. **内置订单页原始 UI 树 + 截屏抓手**
-   - 系统下拉快捷磁贴「**抓取订单页**」（`OrderCaptureTileService`）：一键抓取当前淘宝 / 京东 / 美团 / 拼多多 / 饿了么 / 抖音等订单详情页的完整无损 UI 树 JSON（`source="ui_tree"`），并可选附带压缩至 `≤ 400 KB` 的 WebP 截屏（`source="screenshot"`）。
-   - 优先使用按需触发的 `OrderAccessibilityService`，未开启无障碍时自动回退至 Root（`su -c uiautomator dump /dev/tty` + `su -c screencap -p`）。
+3. **纯 Root 无感订单页采集（v0.3.0）**
+   - KSU 授权后的独立 Root 伴生进程通过 Android UiAutomation 监听前台窗口和内容变化，自动防抖读取订单页文本树；不注册系统 AccessibilityService、不使用快捷磁贴，也不向购物 App 进程注入 Xposed。
+   - 支持淘宝 / 天猫 / 京东 / 美团 / 美团外卖 / 饿了么 / 拼多多 / 抖音 / 小红书 / 盒马 / 滴滴 / 12306 的可访问结算、支付成功和订单详情页。原始文本树保留商品与金额原文，并附带订单页类型、金额文本与内容 SHA-256；内容收据和离线队列事务提交，同页重复事件及进程重启不会重复入队。
+   - 只读取已解锁屏幕上的白名单 App；非订单页不入队。不可访问的 Canvas / WebView 内容不会被虚构，超出树深度或 IPC 限制会明确报错，不静默截断。可选附带 ≤400 KiB WebP 截屏；切换 App 或锁屏时不截屏。
+   - 主界面显示 Root 授权、伴生进程、LSPosed 自身激活及待传队列状态，并提供无感采集总开关。首次 KSU 授权、既有 LSPosed 作用域启用和服务端配对仍是一次性前置条件，此后无需逐单操作。伴生进程目前面向 Android 主用户。
 4. **公网 CDN 友好、端到端加密可靠上报**
    - `WorkManager` + `OkHttp`，支持主/备 Endpoint 自动故障转移、指数退避重试、批量打包（单批 ≤ 30 条且动态限制单包 ≤ 1.5 MiB 友好过 CDN WAF）、服务端 `accepted`/`duplicates` 幂等出队。
    - 仅 5 项核心配置（主/备 URL、`kid`、Server X25519 公钥、Bearer Token、HMAC Secret），使用 `EncryptedSharedPreferences` + Android Keystore 加密存储，支持**一键粘贴导入服务端导出的 `client_pairing.json`**。
@@ -25,7 +27,7 @@ ledger-capture-android/
 ├── vendor/AutoAccounting/   # git submodule (0 patches!)
 ├── wire-crypto/             # 纯 JVM Wire Contract v1 加密与签名库 (BouncyCastle)
 ├── upstream-hooks/          # 零 Patch 上游 LSPosed Hook 组合适配层
-├── app/                     # Android APK (Room 队列、磁贴抓手、WorkManager 上报、Material 3 设置页)
+├── app/                     # Android APK（Root 伴生采集、Room 队列、WorkManager 上报、Material 3 状态与设置）
 ├── scripts/
 │   ├── sync-upstream.sh     # 一键拉取上游、跑单测 + 跨语言加密互通测试 + 编 APK
 │   └── test-crypto-interop.py # Kotlin <-> Python cryptography 双向字节级加密互通验证
@@ -60,6 +62,8 @@ storePassword=...
 keyAlias=...
 keyPassword=...
 ```
+
+未配置 Release 签名时仅生成未签名包，不再自动回退 Debug 证书；覆盖安装前必须用 `apksigner verify --print-certs` 比对既有 APK。v0.1.0 / v0.2.0 的 Android Keystore、加密配对配置和设备 ID 沿用，不要求重新配对。
 
 ## 定期同步上游 `AutoAccounting`
 

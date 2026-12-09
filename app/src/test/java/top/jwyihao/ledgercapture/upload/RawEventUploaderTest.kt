@@ -22,7 +22,7 @@ import top.jwyihao.ledgercapture.data.PendingRawEventEntity
 import top.jwyihao.ledgercapture.data.RawEventRepository
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = android.app.Application::class)
 class RawEventUploaderTest {
 
     private lateinit var db: CaptureDatabase

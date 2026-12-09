@@ -13,6 +13,11 @@ object HookBridgeContract {
     const val METHOD_INGEST_RAW_EVENT = "ingest_raw_event"
     const val METHOD_GET_SETTING = "get_setting"
     const val METHOD_PING = "ping"
+    const val METHOD_GET_CAPTURE_STATE = "get_capture_state"
+    const val METHOD_ORDER_TREE = "capture_order_tree"
+    const val METHOD_ROOT_HEARTBEAT = "root_heartbeat"
+    const val EXTRA_ENABLED = "enabled"
+    const val EXTRA_NODE_COUNT = "node_count"
 
     const val EXTRA_SOURCE = "source"
     const val EXTRA_APP_PKG = "app_pkg"
