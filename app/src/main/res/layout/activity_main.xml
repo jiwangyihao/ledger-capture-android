@@ -72,6 +72,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
+                            android:contentDescription="采集详情，点按查看和复制完整 Root 启动诊断"
                             android:text="@string/capture_detail_checking" />
 
                         <TextView
@@ -140,6 +141,14 @@
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="8dp"
                     android:text="@string/refresh_root_label" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRootDiagnostics"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:text="Root 启动诊断 / 重试" />
 
                 <TextView
                     android:layout_width="match_parent"

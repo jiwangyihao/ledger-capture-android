@@ -9,6 +9,7 @@ import android.content.Context
 import android.hardware.display.DisplayManager
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -37,24 +38,28 @@ import kotlin.system.exitProcess
 object RootCaptureDaemon {
     @JvmStatic
     fun main(args: Array<String>) {
-        check(Process.myUid() == 0) { "Root is required" }
-        require(args.size == 2) { "Expected host UID and APK path" }
-        val uid = args[0].toInt()
-        require(uid in 10000..99999) { "Only primary-user application UIDs are supported" }
-        Looper.prepareMainLooper()
-        // app_process normally has platform-domain access. Fail rather than fake support on a ROM
-        // that restricts these required framework entry points, even for an authorized root process.
-        val vmClass = Class.forName("dalvik.system.VMRuntime")
-        val vm = vmClass.getDeclaredMethod("getRuntime").invoke(null)
-        vmClass.getDeclaredMethod("setHiddenApiExemptions", Array<String>::class.java)
-            .invoke(vm, arrayOf("L") as Any)
-        val threadClass = Class.forName("android.app.ActivityThread")
-        val thread = threadClass.getDeclaredMethod("systemMain").invoke(null)
-        val context = threadClass.getDeclaredMethod("getSystemContext").invoke(thread) as Context
-        val host = context.packageManager.getApplicationInfo(HookBridgeContract.HOST_PACKAGE, 0)
-        require(host.uid == uid && host.sourceDir == args[1]) { "Host APK identity mismatch" }
-        Companion(context, uid, args[1]).start()
-        Looper.loop()
+        try {
+            RootDiagnostics.installStderr()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                System.err.println("LC_ROOT uncaught stage=callback thread=${thread.name}: ${RootDiagnostics.describe(error)}")
+                exitProcess(1)
+            }
+            RootDaemonBootstrap.logRootIdentity()
+            rootDaemonStage("arguments") {
+                check(Process.myUid() == 0) { "Root Profile UID is ${Process.myUid()}, expected 0; profile is not modified" }
+                require(args.size == 2) { "Expected host UID and APK path" }
+                require(args[0].toInt() in 10000..99999) { "Only primary-user application UIDs are supported" }
+            }
+            val uid = args[0].toInt()
+            val context = RootDaemonBootstrap.context()
+            rootDaemonStage("host-apk-and-splits") { RootDaemonBootstrap.validateHost(context, uid, args[1]) }
+            rootDaemonStage("socket-listener") { Companion(context, uid, args[1]).start() }
+            RootDiagnostics.stage("main-loop")
+            Looper.loop()
+        } catch (error: Throwable) {
+            System.err.println("LC_ROOT bootstrap-failed ${RootDiagnostics.describe(error)}")
+            exitProcess(1)
+        }
     }
 
     private class Companion(private val context: Context, private val hostUid: Int, private val apk: String) {
@@ -74,7 +79,9 @@ object RootCaptureDaemon {
         private val screenshotInFlight = AtomicBoolean(false)
         private val windowGeneration = AtomicLong()
         private val stopping = AtomicBoolean(false)
-        private val provider = RootCaptureProvider()
+        private val provider by lazy { rootDaemonStage("provider-reflection") { RootCaptureProvider() } }
+        private val providerHeartbeatInFlight = AtomicBoolean(false)
+        private val health = RootDaemonHealth()
         private val displays = context.getSystemService(DisplayManager::class.java)
         private val lastResponsive = AtomicLong(SystemClock.uptimeMillis())
         private val power = context.getSystemService(PowerManager::class.java)
@@ -82,8 +89,7 @@ object RootCaptureDaemon {
         private val activities = context.getSystemService(ActivityManager::class.java)
         private var automation: UiAutomation? = null
         @Volatile private var connected = false
-        @Volatile private var healthy = false
-        @Volatile private var detail = "正在连接 UiAutomation"
+        private val detail: String get() = status().detail
         private var pendingPackage: String? = null
         private var firstEventAt = 0L
         private var deliveryInFlight = false
@@ -93,16 +99,11 @@ object RootCaptureDaemon {
             override fun run() {
                 if (stopping.get()) return
                 try {
-                    val host = context.packageManager.getApplicationInfo(HookBridgeContract.HOST_PACKAGE, 0)
-                    if (host.uid != hostUid || host.sourceDir != apk || RootCaptureProtocol.apkIdentity(apk) != identity) {
-                        shutdown()
-                        return
-                    }
-                    if (!isEnabled()) { shutdown(); return }
                     check(automation?.serviceInfo != null) { "UiAutomation disconnected" }
-                    sendHeartbeat()
-                } catch (error: Exception) {
-                    fail("Root 状态检查失败：${error.javaClass.simpleName}")
+                    refreshProvider()
+                } catch (error: Throwable) {
+                    connected = false
+                    fail("ui-heartbeat", error)
                 }
                 worker.postDelayed(this, HEARTBEAT_MS)
             }
@@ -119,26 +120,39 @@ object RootCaptureDaemon {
         }
 
         fun start() {
+            RootDiagnostics.stage("listener-ready")
             Thread({ serve() }, "ledger-root-control").apply { isDaemon = true; start() }
-            displays.registerDisplayListener(displayListener, worker)
-            // Monitor only event-loop liveness, not screen contents. A dead Binder/UI worker
-            // must not leave a supposedly-running companion behind indefinitely.
+            rootDaemonStage("display-listener") { displays.registerDisplayListener(displayListener, worker) }
             timers.scheduleAtFixedRate({
                 val now = SystemClock.uptimeMillis()
-                if (now - lastResponsive.get() > 20000) Process.killProcess(Process.myPid())
+                if (now - lastResponsive.get() > 20000) terminate("ui-worker-watchdog: no response for 20 seconds")
                 worker.post { lastResponsive.set(SystemClock.uptimeMillis()) }
             }, 5, 5, TimeUnit.SECONDS)
             worker.post {
                 try {
-                    val connectionClass = Class.forName("android.app.IUiAutomationConnection")
-                    val connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance()
-                    val instance = UiAutomation::class.java.getConstructor(Looper::class.java, connectionClass)
-                        .newInstance(Looper.getMainLooper(), connection)
-                    automation = instance
-                    guarded {
-                        UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
-                            .invoke(instance, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+                    health.stage("ui-automation-constructor")
+                    val instance = rootDaemonStage("ui-automation-constructor") {
+                        val connectionClass = Class.forName("android.app.IUiAutomationConnection")
+                        val connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance()
+                        // AOSP 14/15/16 expose Context + connection. The old Looper overload
+                        // is retained only for our Android 10-13 support, not a guessed fallback.
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            UiAutomation::class.java.getConstructor(Context::class.java, connectionClass)
+                                .newInstance(context, connection)
+                        } else {
+                            UiAutomation::class.java.getConstructor(Looper::class.java, connectionClass)
+                                .newInstance(Looper.getMainLooper(), connection)
+                        }
                     }
+                    automation = instance
+                    health.stage("ui-automation-registering")
+                    rootDaemonStage("ui-automation-registering") {
+                        guarded("ui-automation-registering") {
+                            UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
+                                .invoke(instance, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+                        }
+                    }
+                    health.stage("ui-automation-events")
                     instance.serviceInfo = requireNotNull(instance.serviceInfo).apply {
                         eventTypes = EVENT_TYPES
                         notificationTimeout = 0
@@ -155,18 +169,18 @@ object RootCaptureDaemon {
                         worker.post { onUiEvent(type, packageName) }
                     }
                     connected = true
-                    healthy = true
-                    detail = "自动采集监听中"
+                    health.uiRegistered()
                     worker.post(heartbeat)
-                    scheduleForeground()
-                } catch (error: Exception) {
-                    fail("UiAutomation 启动失败：${error.javaClass.simpleName}")
+                } catch (error: Throwable) {
+                    // AOSP throws "UiAutomationService ... already registered!" for another
+                    // owner. Surface that cause; never unregister/steal that owner's service.
+                    fail("ui-automation-start (another owner is not displaced)", error)
                 }
             }
         }
 
         private fun onUiEvent(type: Int, packageName: String) {
-            if (!connected || stopping.get()) return
+            if (!connected || !isReady() || stopping.get()) return
             if (!screenAvailable()) { cancelCapture(); return }
             if (type and WINDOW_EVENTS != 0) {
                 // Window metadata, not UI text, determines whether an unsupported event was merely
@@ -183,7 +197,7 @@ object RootCaptureDaemon {
         }
 
         private fun scheduleForeground() {
-            if (!connected || !screenAvailable() || stopping.get()) return
+            if (!connected || !isReady() || !screenAvailable() || stopping.get()) return
             foregroundPackage()?.takeIf { OrderPagePolicy.isSupportedPackage(it) }?.let { schedule(it) }
         }
 
@@ -244,11 +258,11 @@ object RootCaptureDaemon {
             val packageName = pendingPackage ?: return
             pendingPackage = null
             firstEventAt = 0
-            if (!screenAvailable() || foregroundPackage() != packageName) return
+            if (!isReady() || !screenAvailable() || foregroundPackage() != packageName) return
             if (deliveryInFlight) { captureAfterDelivery = true; return }
             try {
                 val tree = guarded {
-                    if (!isEnabled()) { shutdown(); return@guarded null }
+                    if (!isEnabled()) { shutdown("capture disabled by host"); return@guarded null }
                     val root = checkedRoot(packageName)
                     try { UiTreeSerializer.fromAccessibilityNode(root) } finally { recycle(root) }
                 } ?: return
@@ -273,24 +287,21 @@ object RootCaptureDaemon {
                     val result = runCatching { providerCall(HookBridgeContract.METHOD_ORDER_TREE, extras) }
                     worker.post {
                         deliveryInFlight = false
-                        if (result.isFailure) fail("订单树投递失败：${result.exceptionOrNull()!!.javaClass.simpleName}")
-                        else { healthy = true; detail = "自动采集监听中" }
+                        if (result.isFailure) fail("order-tree-delivery", result.exceptionOrNull()!!)
                         if (captureAfterDelivery && !stopping.get()) {
                             captureAfterDelivery = false
                             scheduleForeground()
                         }
                     }
                 }
-            } catch (error: Exception) {
-                val reason = if (error is IllegalStateException || error is IllegalArgumentException) {
-                    error.message?.take(180) ?: error.javaClass.simpleName
-                } else error.javaClass.simpleName
-                fail("订单树采集失败：$reason")
+            } catch (error: Throwable) {
+                fail("order-tree-capture", error)
             }
         }
 
 
         private fun screenshot(packageName: String, contentHash: String): ByteArray {
+            check(isReady()) { detail }
             require(OrderPagePolicy.isSupportedPackage(packageName)) { "Unsupported screenshot package" }
             require(contentHash.length == 64 && contentHash.all { it in '0'..'9' || it in 'a'..'f' }) { "Invalid expected order content hash" }
             check(isEnabled()) { "Automatic capture is disabled" }
@@ -337,7 +348,10 @@ object RootCaptureDaemon {
 
         private fun serve() {
             while (!stopping.get()) {
-                val client = try { socket.accept() } catch (_: Exception) { break }
+                val client = try { socket.accept() } catch (error: Throwable) {
+                    if (!stopping.get()) fail("socket-accept (check Root Profile/SELinux restrictions)", error)
+                    break
+                }
                 if (client.peerCredentials.uid != hostUid && client.peerCredentials.uid != 0) {
                     client.close()
                     continue
@@ -345,10 +359,15 @@ object RootCaptureDaemon {
                 try {
                     clients.execute {
                         client.use {
-                            try { handleClient(it) } catch (_: Exception) { /* Never log UI payloads. */ }
+                            try { handleClient(it) } catch (error: Throwable) {
+                                System.err.println("LC_ROOT socket-client: ${RootDiagnostics.describe(error)}")
+                            }
                         }
                     }
-                } catch (_: java.util.concurrent.RejectedExecutionException) { client.close() }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    System.err.println("LC_ROOT socket-client: concurrent request limit reached")
+                    client.close()
+                }
             }
         }
 
@@ -366,10 +385,9 @@ object RootCaptureDaemon {
             var running = false
             when (command) {
                 "status" -> {
-                    val responsive = CountDownLatch(1)
-                    worker.post { responsive.countDown() }
-                    running = responsive.await(1500, TimeUnit.MILLISECONDS) && connected && healthy && !stopping.get()
-                    replyDetail = if (connected && responsive.count > 0) "Root UI 工作线程无响应" else detail
+                    val state = status()
+                    running = state.running
+                    replyDetail = state.detail
                 }
                 "stop" -> { replyDetail = "自动采集已关闭" }
                 "screenshot" -> {
@@ -387,7 +405,7 @@ object RootCaptureDaemon {
                             if (done.await(9, TimeUnit.SECONDS)) {
                                 bytes = result?.getOrNull()
                                 running = bytes != null && !stopping.get()
-                                replyDetail = if (running) "截屏完成" else "截屏失败：${result?.exceptionOrNull()?.javaClass?.simpleName}"
+                                replyDetail = if (running) "截屏完成" else "截屏失败：${result?.exceptionOrNull()?.let(RootDiagnostics::describe) ?: "no result"}"
                             } else replyDetail = "Root 截屏超时"
                             active.set(false)
                         } finally { screenshotInFlight.set(false) }
@@ -400,60 +418,105 @@ object RootCaptureDaemon {
             output.writeInt(RootCaptureProtocol.VERSION)
             output.writeUTF(identity)
             output.writeBoolean(running)
-            output.writeUTF(replyDetail.take(240))
+            output.writeUTF(RootDiagnostics.sanitize(replyDetail).take(240))
             output.writeInt(bytes?.size ?: 0)
             bytes?.let { output.write(it) }
             output.flush()
             if (command == "stop") {
                 stopping.set(true)
-                timers.schedule({ Process.killProcess(Process.myPid()) }, 3, TimeUnit.SECONDS)
-                worker.post { shutdown() }
+                timers.schedule({ terminate("stop requested; UI cleanup exceeded 3 seconds") }, 3, TimeUnit.SECONDS)
+                worker.post { shutdown("stop requested by authenticated peer") }
             }
         }
 
-        private fun fail(message: String) {
-            healthy = false
-            detail = message
-            runCatching { sendHeartbeat() }
+        private fun status() = health.status(SystemClock.uptimeMillis(), lastResponsive.get(), stopping.get())
+        private fun isReady() = health.isRunning(SystemClock.uptimeMillis(), lastResponsive.get(), stopping.get())
+
+        private fun fail(stage: String, error: Throwable) {
+            val description = RootDiagnostics.describe(error)
+            health.fail(stage, description)
+            System.err.println("LC_ROOT failed $stage: $description")
+            // Never synchronously re-enter a wedged provider from an error handler.
+            if (providerHeartbeatInFlight.compareAndSet(false, true)) deliveries.execute {
+                try { sendHeartbeat(false) } catch (failure: Throwable) {
+                    System.err.println("LC_ROOT failure-heartbeat: ${RootDiagnostics.describe(failure)}")
+                } finally { providerHeartbeatInFlight.set(false) }
+            }
         }
 
-        private fun sendHeartbeat() {
+        private fun refreshProvider() {
+            if (!providerHeartbeatInFlight.compareAndSet(false, true)) return
+            val slow = timers.schedule({
+                System.err.println("LC_ROOT provider-handshake waiting >15 seconds; listener remains available, Root Profile/SELinux may restrict Binder")
+            }, 15, TimeUnit.SECONDS)
+            deliveries.execute {
+                try {
+                    RootDaemonBootstrap.validateHost(context, hostUid, apk)
+                    check(RootCaptureProtocol.apkIdentity(apk) == identity) { "Host APK changed" }
+                    if (!isEnabled()) { worker.post { shutdown("capture disabled by host") }; return@execute }
+                    sendHeartbeat(true)
+                    worker.post {
+                        if (connected && !stopping.get()) {
+                            health.heartbeatSucceeded(SystemClock.uptimeMillis())
+                            scheduleForeground()
+                        }
+                    }
+                } catch (error: Throwable) {
+                    fail("provider-handshake-or-heartbeat", error)
+                } finally {
+                    slow.cancel(false)
+                    providerHeartbeatInFlight.set(false)
+                }
+            }
+        }
+
+        private fun sendHeartbeat(ok: Boolean) {
             providerCall(HookBridgeContract.METHOD_ROOT_HEARTBEAT, Bundle().apply {
-                putBoolean(HookBridgeContract.RESULT_OK, connected && healthy && !stopping.get())
-                putString(HookBridgeContract.EXTRA_RAW_PAYLOAD, detail.take(240))
-                if (!healthy) putString(HookBridgeContract.RESULT_ERROR, detail.take(240))
+                putBoolean(HookBridgeContract.RESULT_OK, ok && connected && !stopping.get())
+                putString(HookBridgeContract.EXTRA_RAW_PAYLOAD, RootDiagnostics.sanitize(detail).take(240))
+                if (!ok) putString(HookBridgeContract.RESULT_ERROR, RootDiagnostics.sanitize(detail).take(240))
                 putLong(HookBridgeContract.EXTRA_CAPTURED_AT_MS, System.currentTimeMillis())
             })
         }
 
-        private fun providerCall(method: String, extras: Bundle?): Bundle = guarded {
+        private fun providerCall(method: String, extras: Bundle?): Bundle {
             val result = provider.call(method, extras)
-            check(result.getBoolean(HookBridgeContract.RESULT_OK, false)) {
-                "Root provider rejected $method: ${result.getString(HookBridgeContract.RESULT_ERROR).orEmpty().take(80)}"
-            }
-            result
+            check(result.getBoolean(HookBridgeContract.RESULT_OK, false)) { "Root provider rejected $method" }
+            // Provider error text can contain payload/config values. Never append it to diagnostics.
+            return result
         }
 
-        private fun <T> guarded(block: () -> T): T {
-            // A wedged Binder cannot leave a socket pretending to be a live capture runtime.
-            val deadline = timers.schedule({ Process.killProcess(Process.myPid()) }, 15, TimeUnit.SECONDS)
+        private fun <T> guarded(stage: String = "ui-operation", block: () -> T): T {
+            val deadline = timers.schedule({ terminate("$stage exceeded 15 seconds") }, 15, TimeUnit.SECONDS)
             try { return block() } finally { deadline.cancel(false) }
         }
 
-        private fun shutdown() {
+        private fun terminate(reason: String): Nothing {
+            health.fail("watchdog", reason)
+            System.err.println("LC_ROOT terminating: ${RootDiagnostics.sanitize(reason)}; ${RootDiagnostics.sanitize(detail)}")
+            System.err.flush()
+            exitProcess(70)
+        }
+
+        private fun shutdown(reason: String) {
+            System.err.println("LC_ROOT shutdown: ${RootDiagnostics.sanitize(reason)}")
             stopping.set(true)
             connected = false
-            healthy = false
-            detail = "自动采集已关闭"
             worker.removeCallbacksAndMessages(null)
-            runCatching { socket.close() }
-            runCatching { displays.unregisterDisplayListener(displayListener) }
-            timers.schedule({ Process.killProcess(Process.myPid()) }, 3, TimeUnit.SECONDS)
-            runCatching {
+            cleanup("socket-close") { socket.close() }
+            cleanup("display-unregister") { displays.unregisterDisplayListener(displayListener) }
+            timers.schedule({ terminate("shutdown cleanup exceeded 3 seconds") }, 3, TimeUnit.SECONDS)
+            cleanup("ui-automation-disconnect") {
                 automation?.setOnAccessibilityEventListener(null)
-                automation?.let { UiAutomation::class.java.getMethod("disconnect").invoke(it) }
+                if (health.uiRegistered) automation?.let { UiAutomation::class.java.getMethod("disconnect").invoke(it) }
             }
             exitProcess(0)
+        }
+
+        private inline fun cleanup(stage: String, block: () -> Unit) {
+            try { block() } catch (error: Throwable) {
+                System.err.println("LC_ROOT $stage: ${RootDiagnostics.describe(error)}")
+            }
         }
 
         @Suppress("DEPRECATION")

@@ -5,6 +5,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Process
 import top.jwyihao.ledgercapture.bridge.HookBridgeContract
 
 /** The framework `content` command's external-provider route, for an unattached app_process. */
@@ -23,7 +24,7 @@ internal class RootCaptureProvider {
     private val attribution: Any? = if (Build.VERSION.SDK_INT >= 31) {
         Class.forName("android.content.AttributionSource").getConstructor(
             Int::class.javaPrimitiveType, String::class.java, String::class.java,
-        ).newInstance(0, "root", null)
+        ).newInstance(Process.myUid(), "root", null)
     } else null
     private val call = when {
         Build.VERSION.SDK_INT >= 31 -> providerType.getMethod(
@@ -42,19 +43,27 @@ internal class RootCaptureProvider {
     fun call(method: String, extras: Bundle?): Bundle {
         val token = Binder()
         val authority = HookBridgeContract.PROVIDER_AUTHORITY
-        val holder = checkNotNull(acquire.invoke(manager, authority, 0, token, "ledger-capture-root")) {
-            "Root provider unavailable"
-        }
-        try {
+        // AOSP content (Android 14/15/16) uses this exact four-argument external
+        // acquisition and AttributionSource(uid, "root", null), not a host-app identity.
+        val holder = checkNotNull(operation("provider-acquire") {
+            acquire.invoke(manager, authority, 0, token, "ledger-capture-root")
+        }) { "Root provider unavailable (user 0); check package visibility and Root Profile Binder/SELinux restrictions" }
+        return withRootProviderReference(release = {
+            operation("provider-release") { release.invoke(manager, authority, token, 0) }
+        }) {
             val provider = checkNotNull(providerField.get(holder)) { "Root provider not published" }
-            val result = when {
+            val result = operation("provider-call") { when {
                 Build.VERSION.SDK_INT >= 31 -> call.invoke(provider, attribution, authority, method, null, extras)
                 Build.VERSION.SDK_INT == 30 -> call.invoke(provider, null, null, authority, method, null, extras)
                 else -> call.invoke(provider, null, authority, method, null, extras)
-            }
-            return checkNotNull(result as? Bundle) { "Root provider returned no result" }
-        } finally {
-            release.invoke(manager, authority, token, 0)
+            } }
+            checkNotNull(result as? Bundle) { "Root provider returned no result" }
+        }
+    }
+
+    private inline fun <T> operation(stage: String, block: () -> T): T {
+        try { return block() } catch (error: Throwable) {
+            throw IllegalStateException("Root stage $stage failed", error)
         }
     }
 }

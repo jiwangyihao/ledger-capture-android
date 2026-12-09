@@ -1,11 +1,14 @@
 package top.jwyihao.ledgercapture.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -22,6 +25,7 @@ import net.ankio.auto.xposed.XposedModule
 import top.jwyihao.ledgercapture.LedgerCaptureApp
 import top.jwyihao.ledgercapture.R
 import top.jwyihao.ledgercapture.bridge.LocalBridgeService
+import top.jwyihao.ledgercapture.capture.RootCaptureRuntime
 import top.jwyihao.ledgercapture.config.IngestEndpointConfig
 import top.jwyihao.ledgercapture.config.SecureConfigStore
 import top.jwyihao.ledgercapture.data.PendingRawEventEntity
@@ -40,7 +44,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         binding = ActivityMainBinding.inflate(layoutInflater)
+        MainWindowInsets.install(binding.root)
         setContentView(binding.root)
         app = application as LedgerCaptureApp
 
@@ -111,6 +117,9 @@ class MainActivity : AppCompatActivity() {
             refreshStatusAndEvents()
         }
 
+        binding.tvCaptureDetail.setOnClickListener { showRootDiagnostics() }
+        binding.btnRootDiagnostics.setOnClickListener { showRootDiagnostics() }
+
         binding.switchLoopbackBridge.isChecked = app.configStore.isLoopbackBridgeEnabled()
         binding.switchLoopbackBridge.setOnCheckedChangeListener { _, isChecked ->
             app.configStore.setLoopbackBridgeEnabled(isChecked)
@@ -120,6 +129,24 @@ class MainActivity : AppCompatActivity() {
             } else {
                 stopService(svcIntent)
             }
+        }
+    }
+
+    private fun showRootDiagnostics() {
+        lifecycleScope.launch {
+            val detail = safeStatusDetail(RootCaptureRuntime.diagnostics(this@MainActivity), maxChars = 8192)
+            val dialog = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Root 启动诊断（脱敏）")
+                .setMessage(detail)
+                .setNeutralButton("复制诊断") { _, _ ->
+                    getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("Root 启动诊断", detail))
+                }
+                .setPositiveButton("关闭", null)
+            if (app.automaticCapture.isEnabled()) {
+                dialog.setNegativeButton("重试 Root 启动") { _, _ -> app.automaticCapture.retryRoot() }
+            }
+            dialog.show()
         }
     }
 
@@ -236,12 +263,13 @@ class MainActivity : AppCompatActivity() {
     private fun safeStatusDetail(
         value: String?,
         config: IngestEndpointConfig = app.configStore.loadConfig(),
+        maxChars: Int = 600,
     ): String {
         var detail = value.orEmpty()
         for (privateValue in arrayOf(config.bearerToken, config.hmacSecret, config.primaryEndpoint, config.backupEndpoint)) {
             if (privateValue.isNotBlank()) detail = detail.replace(privateValue, "[已隐藏]")
         }
-        return detail.take(600).ifBlank { "暂无详情" }
+        return detail.take(maxChars).ifBlank { "暂无详情" }
     }
 
     private fun showImportPairingDialog() {

@@ -47,7 +47,7 @@ android {
         minSdk = 29
         consumerProguardFiles("consumer-rules.pro")
         buildConfigField("String", "APPLICATION_ID", "\"top.jwyihao.ledgercapture\"")
-        buildConfigField("String", "VERSION_NAME", "\"0.3.0\"")
+        buildConfigField("String", "VERSION_NAME", "\"0.3.1-dev\"")
     }
 
     buildFeatures {

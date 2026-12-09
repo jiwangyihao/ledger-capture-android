@@ -59,6 +59,16 @@ class AutomaticCaptureController(context: Context, private val configStore: Secu
         scope.launch { runtimeLock.withLock { publish(RootCaptureRuntime.inspect(context)) } }
     }
 
+    /** Explicit user action; automatic status refresh must never reopen a su prompt. */
+    fun retryRoot() {
+        scope.launch { runtimeLock.withLock {
+            if (isEnabled()) {
+                mutableState.value = mutableState.value.copy(running = false, detail = "正在重试 Root 启动；等待授权和进程握手")
+                publish(RootCaptureRuntime.retry(context))
+            }
+        } }
+    }
+
     fun onHookEvent() {
         if (!isEnabled()) return
         val now = SystemClock.elapsedRealtime()

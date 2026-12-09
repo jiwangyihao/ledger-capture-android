@@ -24,93 +24,130 @@ object RootCaptureRuntime {
         mutex.withLock {
             val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val uid = context.applicationInfo.uid
-            if (uid / 100000 != 0) {
-                return@withLock RootCaptureState(false, false, "Root 自动采集仅支持主用户")
-            }
+            if (uid / 100000 != 0) return@withLock RootCaptureState(false, false, "Root 自动采集仅支持主用户")
             val apk = context.applicationInfo.sourceDir
             val identity = RootCaptureProtocol.apkIdentity(apk)
-            val current = runCatching { RootCaptureProtocol.request(uid, "status") }.getOrNull()
-            if (current != null) {
-                preferences.edit().putBoolean(GRANTED, true).putBoolean(ATTEMPTED, false).apply()
-                // The worker may be acquiring this provider while the host starts. A temporary
-                // unhealthy/status-busy reply must never stop an otherwise current companion.
-                // Its own watchdog handles a truly wedged worker.
-                if (current.identity == identity) return@withLock current.asState()
-                runCatching { RootCaptureProtocol.request(uid, "stop") }.getOrElse {
-                    return@withLock RootCaptureState(true, false, "旧 Root 伴随进程无法停止")
-                }
-                // Acknowledgement precedes disconnect/unregister. Do not race a second connection.
+            val current = runCatching { RootCaptureProtocol.request(uid, "status") }
+            current.getOrNull()?.let { response ->
+                preferences.edit().putBoolean(GRANTED, true).apply()
+                if (response.identity == identity) return@withLock response.asState()
+                val stopped = runCatching { RootCaptureProtocol.request(uid, "stop") }
+                if (stopped.isFailure) return@withLock RootCaptureState(true, false,
+                    "旧 Root 伴随进程无法停止: ${RootDiagnostics.describe(stopped.exceptionOrNull()!!)}")
                 val stopDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
                 while (System.nanoTime() < stopDeadline) {
                     if (runCatching { RootCaptureProtocol.request(uid, "status") }.isFailure) break
                     Thread.sleep(80)
                 }
             }
-            if (preferences.getBoolean(ATTEMPTED, false)) {
-                return@withLock RootCaptureState(
-                    preferences.getBoolean(GRANTED, false), false,
-                    preferences.getString(DETAIL, "Root 伴随进程未运行；关闭再开启可重试").orEmpty(),
-                )
+            // A denial is latched for this launcher revision + APK only. The old boolean latch
+            // must not strand users upgrading from the broken, unsupervised launcher.
+            if (!RootLaunch.shouldAttempt(preferences.getString(ATTEMPT_KEY, null), identity)) {
+                return@withLock failureState(context, current.exceptionOrNull())
             }
-            // Persist before launching: host recreation must not reopen a denied authorization UI.
-            preferences.edit().putBoolean(ATTEMPTED, true).commit()
-            val deadlineSeconds = System.currentTimeMillis() / 1000 + 28
-            val command = buildString {
-                append("[ \"$(id -u)\" = 0 ] || exit 77; printf 'ROOT_OK\\n'; ")
-                // A delayed authorization cannot start a companion after our wall-clock deadline.
-                append("[ \"$(date +%s)\" -le $deadlineSeconds ] || exit 78; ")
-                append("CLASSPATH=${RootShell.quote(apk)} /system/bin/nohup /system/bin/setsid ")
-                append("/system/bin/app_process /system/bin --nice-name=ledger-capture-root ")
-                append("${RootCaptureDaemon::class.java.name} $uid ${RootShell.quote(apk)} ")
-                append("</dev/null >/dev/null 2>&1 &")
+            val launch = try { RootLaunch.create(diagnosticRoot(context), identity) } catch (error: Exception) {
+                return@withLock RootCaptureState(false, false, "Root diagnostics: ${RootDiagnostics.describe(error)}")
             }
-            val launch = runCatching { RootShell.run(command, 30, 4096) }
-            val granted = launch.getOrNull()?.stdout?.toString(Charsets.US_ASCII)
-                ?.lineSequence()?.any { it == "ROOT_OK" } == true
-            if (!granted) {
-                val detail = if (launch.isFailure) "Root 授权超时或 su 不可用；关闭再开启可重试"
-                    else "Root 授权被拒绝或 su 不可用；关闭再开启可重试"
-                preferences.edit().putBoolean(GRANTED, false).putString(DETAIL, detail).apply()
-                return@withLock RootCaptureState(false, false, detail)
+            check(preferences.edit().putString(ATTEMPT_KEY, launch.key)
+                .putString(ATTEMPT_ID, launch.attempt).putString(ATTEMPT_APK, identity)
+                .putBoolean(GRANTED, false).commit()) { "Cannot persist Root authorization attempt" }
+            val output = RootShell.run(launch.command(uid, apk, System.currentTimeMillis() / 1000 + 28),
+                30, 4096, detachedLaunch = true)
+            launch.record(output)
+            val granted = launch.rootObserved(output)
+            preferences.edit().putBoolean(GRANTED, granted).apply()
+            if (!output.successful || !granted) {
+                return@withLock failureState(context, current.exceptionOrNull())
             }
-            preferences.edit().putBoolean(GRANTED, true).apply()
             val startupDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(9)
             var response: RootCaptureProtocol.Response? = null
+            var socketFailure: Throwable? = current.exceptionOrNull()
             while (System.nanoTime() < startupDeadline) {
-                response = runCatching { RootCaptureProtocol.request(uid, "status") }.getOrNull()
-                if (response != null && response.identity == identity && response.detail != "正在连接 UiAutomation") break
+                val status = runCatching { RootCaptureProtocol.request(uid, "status") }
+                socketFailure = status.exceptionOrNull()
+                response = status.getOrNull()?.takeIf { it.identity == identity }
+                if (response != null && !response.detail.startsWith("LC_STARTING")) break
+                if (launch.hasExited()) break
                 Thread.sleep(100)
             }
-            val state = response?.takeIf { it.identity == identity }?.asState()
-                ?: RootCaptureState(true, false, "Root 已授权，但伴随进程启动失败或无响应")
-            preferences.edit().putString(DETAIL, state.detail).putBoolean(ATTEMPTED, !state.running).apply()
+            val state = response?.asState() ?: failureState(context, socketFailure)
             state
         }
     }
 
+    /** One socket request, no su, no retry loop and no cached healthy detail on failure. */
     suspend fun inspect(context: Context): RootCaptureState = withContext(Dispatchers.IO) {
-        val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val response = runCatching { RootCaptureProtocol.request(context.applicationInfo.uid, "status") }.getOrNull()
-        if (response != null) {
-            preferences.edit().putBoolean(GRANTED, true).putString(DETAIL, response.detail).apply()
+        val result = runCatching { RootCaptureProtocol.request(context.applicationInfo.uid, "status") }
+        result.getOrNull()?.let { response ->
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(GRANTED, true).apply()
             if (response.identity != RootCaptureProtocol.apkIdentity(context.applicationInfo.sourceDir)) {
                 RootCaptureState(true, false, "APK 已更新，需重启 Root 伴随进程")
             } else response.asState()
-        } else {
-            RootCaptureState(
-                preferences.getBoolean(GRANTED, false), false,
-                preferences.getString(DETAIL, "Root 伴随进程未运行").orEmpty()
-                    .takeUnless { it == "自动采集监听中" } ?: "Root 伴随进程未运行或无响应",
-            )
+        } ?: failureState(context, result.exceptionOrNull())
+    }
+
+    /** Explicit user retry; never called by inspect/refresh. */
+    suspend fun retry(context: Context): RootCaptureState = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val uid = context.applicationInfo.uid
+            val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (runCatching { RootCaptureProtocol.request(uid, "status") }.isSuccess) {
+                val attempt = RootLaunch.open(diagnosticRoot(context), preferences.getString(ATTEMPT_ID, "").orEmpty(),
+                    preferences.getString(ATTEMPT_APK, "").orEmpty())
+                val stopped = runCatching { RootCaptureProtocol.request(uid, "stop") }
+                if (stopped.isFailure) return@withContext RootCaptureState(true, false,
+                    "显式重试未能停止旧进程: ${RootDiagnostics.describe(stopped.exceptionOrNull()!!)}")
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+                var stoppedCompletely = false
+                while (System.nanoTime() < deadline) {
+                    if (runCatching { RootCaptureProtocol.request(uid, "status") }.isFailure &&
+                        (attempt == null || attempt.hasExited())) {
+                        stoppedCompletely = true
+                        break
+                    }
+                    Thread.sleep(80)
+                }
+                if (!stoppedCompletely) return@withContext RootCaptureState(true, false, "旧 Root 进程尚未退出；未启动重复实例")
+            }
+            preferences.edit().remove(ATTEMPT_KEY).commit()
         }
+        ensureRunning(context)
+    }
+
+    suspend fun diagnostics(context: Context): String = withContext(Dispatchers.IO) {
+        val state = inspect(context)
+        val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val attempt = RootLaunch.open(diagnosticRoot(context), preferences.getString(ATTEMPT_ID, "").orEmpty(),
+            preferences.getString(ATTEMPT_APK, "").orEmpty())
+        RootDiagnostics.sanitize("root_observed=${state.rootGranted} running=${state.running}\n" +
+            state.detail.take(1000) + "\n" + attempt?.evidence().orEmpty())
+    }
+
+    private fun diagnosticRoot(context: Context) = File(context.filesDir, "root-launch")
+
+    private fun failureState(context: Context, socketError: Throwable?): RootCaptureState {
+        val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val currentIdentity = RootCaptureProtocol.apkIdentity(context.applicationInfo.sourceDir)
+        val attemptIdentity = preferences.getString(ATTEMPT_APK, "").orEmpty()
+        val attempt = RootLaunch.open(diagnosticRoot(context), preferences.getString(ATTEMPT_ID, "").orEmpty(), attemptIdentity)
+        val currentAttempt = attemptIdentity == currentIdentity
+        val root = currentAttempt && preferences.getBoolean(GRANTED, false)
+        val detail = buildString {
+            append(if (root) "Root 已观察到 UID 0，但伴随进程当前不可用" else "Root 尚未确认，伴随进程当前不可用")
+            socketError?.let { append("\nsocket: ").append(RootDiagnostics.describe(it)) }
+            if (attempt != null) {
+                if (!currentAttempt) append("\nprevious APK attempt (not current authorization): ")
+                append('\n').append(attempt.evidence())
+            }
+        }
+        return RootCaptureState(root, false, RootDiagnostics.sanitize(detail))
     }
 
     suspend fun stop(context: Context) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val result = runCatching { RootCaptureProtocol.request(context.applicationInfo.uid, "stop") }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(ATTEMPTED, false).putString(DETAIL, "自动采集已关闭").apply()
-            // Disabled state is also read from the provider before every UI capture.
+                .remove(ATTEMPT_KEY).apply()
             if (result.isFailure && result.exceptionOrNull() is SecurityException) throw result.exceptionOrNull()!!
             Unit
         }
@@ -129,8 +166,9 @@ object RootCaptureRuntime {
 
     private const val PREFS = "root_capture_runtime"
     private const val GRANTED = "root_granted"
-    private const val ATTEMPTED = "root_attempted"
-    private const val DETAIL = "last_detail"
+    private const val ATTEMPT_KEY = "launcher_attempt_key"
+    private const val ATTEMPT_ID = "launcher_attempt_id"
+    private const val ATTEMPT_APK = "launcher_attempt_apk"
 }
 
 /** SO_PEERCRED authenticates both ends; neither endpoint trusts a claimed UID in the protocol. */
@@ -177,6 +215,10 @@ internal object RootCaptureProtocol {
                 require(length in 0..RootOrderGrabber.MAX_SCREENSHOT_BYTES) { "Root screenshot exceeds 400 KiB" }
                 val bytes = if (length > 0) ByteArray(length).also { input.readFully(it) } else null
                 return Response(identity, running, detail, bytes)
+            } catch (error: SecurityException) {
+                throw error
+            } catch (error: Exception) {
+                throw java.io.IOException("Root socket $command failed: ${RootDiagnostics.describe(error)}", error)
             } finally {
                 deadline.cancel(false)
             }
