@@ -17,6 +17,9 @@ object HookBridgeContract {
     const val METHOD_ORDER_TREE = "capture_order_tree"
     const val METHOD_ROOT_HEARTBEAT = "root_heartbeat"
     const val EXTRA_ENABLED = "enabled"
+    const val EXTRA_HOST_UID = "host_uid"
+    const val EXTRA_SCREEN_SAMPLED_NS = "screen_sampled_ns"
+    const val EXTRA_SCREEN_AVAILABLE = "screen_available"
     const val EXTRA_NODE_COUNT = "node_count"
 
     const val EXTRA_SOURCE = "source"

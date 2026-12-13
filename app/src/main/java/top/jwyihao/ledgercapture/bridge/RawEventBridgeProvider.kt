@@ -9,6 +9,7 @@ import android.os.Bundle
 import kotlinx.coroutines.runBlocking
 import org.ezbook.server.constant.Setting
 import top.jwyihao.ledgercapture.LedgerCaptureApp
+import top.jwyihao.ledgercapture.capture.HostScreenState
 import top.jwyihao.ledgercapture.capture.UiTreeSerializer
 
 /**
@@ -35,10 +36,8 @@ class RawEventBridgeProvider : ContentProvider() {
             }
 
             HookBridgeContract.METHOD_GET_CAPTURE_STATE -> rootCall {
-                Bundle().apply {
-                    putBoolean(HookBridgeContract.RESULT_OK, true)
-                    putBoolean(HookBridgeContract.EXTRA_ENABLED, app?.configStore?.isAutomaticCaptureEnabled() == true)
-                }
+                requireNotNull(app) { "missing_app" }
+                HostScreenState.reply(app, app.configStore.isAutomaticCaptureEnabled())
             }
 
             HookBridgeContract.METHOD_ROOT_HEARTBEAT -> rootCall {

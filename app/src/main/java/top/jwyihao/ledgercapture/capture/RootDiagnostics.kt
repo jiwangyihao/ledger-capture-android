@@ -58,6 +58,15 @@ internal object RootDiagnostics {
                     append(cause.javaClass.simpleName)
                     if (errno != null) append(" errno=$errno")
                     cause.message?.let { append(": ").append(shorten(sanitize(it), 600)) }
+                    if (!suppressed && cause.cause == null) {
+                        // A broad startup stage alone cannot identify an indirect framework call.
+                        cause.stackTrace.asSequence().filter { frame ->
+                            frame.className.startsWith("android.") || frame.className.startsWith("com.android.")
+                        }.take(3).forEach { frame ->
+                            append(" @").append(frame.className.substringAfterLast('.')).append('.').append(frame.methodName)
+                            if (frame.lineNumber > 0) append(':').append(frame.lineNumber)
+                        }
+                    }
                 })
             }
             val additional = cause.suppressed

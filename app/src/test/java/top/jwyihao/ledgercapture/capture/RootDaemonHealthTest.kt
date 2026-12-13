@@ -71,4 +71,20 @@ class RootDaemonHealthTest {
         assertSame(original, thrown)
         assertTrue(released)
     }
+
+    @Test fun bootstrapErrorRetainsFrameworkCallSiteInsteadOfOnlyTheOuterStage() {
+        val cause = IllegalStateException("ApplicationSharedMemory not initialized").apply {
+            stackTrace = arrayOf(
+                StackTraceElement("com.android.internal.os.ApplicationSharedMemory", "getInstance", "Private.java", 69),
+                StackTraceElement("android.view.WindowManagerGlobal", "getWindowManagerService", "Private.java", 226),
+                StackTraceElement("android.app.KeyguardManager", "<init>", "Private.java", 650),
+            )
+        }
+        val error = IllegalStateException("Root stage companion-init failed", cause)
+        val detail = RootDiagnostics.describe(error)
+        assertTrue("ApplicationSharedMemory not initialized" in detail)
+        assertTrue("WindowManagerGlobal.getWindowManagerService:226" in detail)
+        assertTrue("KeyguardManager.<init>:650" in detail)
+        assertFalse("Private.java" in detail)
+    }
 }

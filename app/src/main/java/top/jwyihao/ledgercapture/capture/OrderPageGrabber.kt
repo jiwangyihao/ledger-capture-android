@@ -8,6 +8,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import top.jwyihao.ledgercapture.LedgerCaptureApp
 import top.jwyihao.ledgercapture.config.SecureConfigStore
 import top.jwyihao.ledgercapture.crypto.WireContract
 import top.jwyihao.ledgercapture.data.RawEventRepository
@@ -36,6 +37,8 @@ class OrderPageGrabber(
             addProperty("content_sha256", content.hash)
             addProperty("page_kind", content.pageKind)
         }.toString()
+        // Never rely on the earlier daemon decision across a Binder or queueing delay.
+        if (!mayEnqueue()) return@withLock GrabOutcome(false)
         val eventHash = repository.enqueueOrderTreeIfNew(
             contentHash = content.hash,
             appPkg = tree.appPackage,
@@ -51,11 +54,20 @@ class OrderPageGrabber(
         GrabOutcome(true, eventHash)
     }
 
+    private fun mayEnqueue(): Boolean = try {
+        HostScreenState.sample(context, configStore.isAutomaticCaptureEnabled()) == HostScreenState.AVAILABLE
+    } catch (error: RuntimeException) {
+        (context.applicationContext as LedgerCaptureApp).automaticCapture.recordCaptureError(
+            "host-screen at enqueue: ${error.javaClass.simpleName}",
+        )
+        false
+    }
+
     private suspend fun captureScreenshot(packageName: String, contentHash: String, eventHash: String, capturedAtMs: Long) {
         if (!configStore.isAutomaticCaptureEnabled()) return
         // Root checks screen/keyguard, package and the exact order content before AND after capture.
         val screenshot = RootCaptureRuntime.captureScreenshotForPackageViaRoot(context, packageName, contentHash).getOrNull() ?: return
-        if (!configStore.isAutomaticCaptureEnabled()) return
+        if (!mayEnqueue()) return
         repository.enqueueRawEvent(
             source = WireContract.SOURCE_SCREENSHOT,
             appPkg = packageName,

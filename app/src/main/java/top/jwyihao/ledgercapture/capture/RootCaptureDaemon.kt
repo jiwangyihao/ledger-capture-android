@@ -3,7 +3,6 @@ package top.jwyihao.ledgercapture.capture
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.graphics.Bitmap
-import android.app.KeyguardManager
 import android.app.UiAutomation
 import android.content.Context
 import android.hardware.display.DisplayManager
@@ -15,7 +14,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Parcel
-import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.view.Display
@@ -53,7 +51,8 @@ object RootCaptureDaemon {
             val uid = args[0].toInt()
             val context = RootDaemonBootstrap.context()
             rootDaemonStage("host-apk-and-splits") { RootDaemonBootstrap.validateHost(context, uid, args[1]) }
-            rootDaemonStage("socket-listener") { Companion(context, uid, args[1]).start() }
+            val companion = rootDaemonStage("companion-init") { Companion(context, uid, args[1]) }
+            rootDaemonStage("companion-start") { companion.start() }
             RootDiagnostics.stage("main-loop")
             Looper.loop()
         } catch (error: Throwable) {
@@ -64,9 +63,11 @@ object RootCaptureDaemon {
 
     private class Companion(private val context: Context, private val hostUid: Int, private val apk: String) {
         private val identity = RootCaptureProtocol.apkIdentity(apk)
-        private val socket = LocalServerSocket(RootCaptureProtocol.socketName(hostUid))
-        private val workerThread = HandlerThread("ledger-root-ui").apply { start() }
-        private val worker = Handler(workerThread.looper)
+        private val socket = rootDaemonStage("local-socket-bind") {
+            LocalServerSocket(RootCaptureProtocol.socketName(hostUid))
+        }
+        private val workerThread = rootDaemonStage("worker-thread") { HandlerThread("ledger-root-ui").apply { start() } }
+        private val worker = rootDaemonStage("worker-handler") { Handler(workerThread.looper) }
         private val timers = Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "ledger-root-watchdog").apply { isDaemon = true }
         }
@@ -79,14 +80,16 @@ object RootCaptureDaemon {
         private val screenshotInFlight = AtomicBoolean(false)
         private val windowGeneration = AtomicLong()
         private val stopping = AtomicBoolean(false)
-        private val provider by lazy { rootDaemonStage("provider-reflection") { RootCaptureProvider() } }
+        private val provider by lazy { rootDaemonStage("provider-reflection") { RootCaptureProvider(hostUid, apk) } }
         private val providerHeartbeatInFlight = AtomicBoolean(false)
         private val health = RootDaemonHealth()
-        private val displays = context.getSystemService(DisplayManager::class.java)
-        private val lastResponsive = AtomicLong(SystemClock.uptimeMillis())
-        private val power = context.getSystemService(PowerManager::class.java)
-        private val keyguard = context.getSystemService(KeyguardManager::class.java)
-        private val activities = context.getSystemService(ActivityManager::class.java)
+        private val displays = rootDaemonStage("display-service") {
+            checkNotNull(context.getSystemService(DisplayManager::class.java))
+        }
+        private val lastResponsive = AtomicLong(rootDaemonStage("clock-uptime") { SystemClock.uptimeMillis() })
+        private val activities = rootDaemonStage("activity-service") {
+            checkNotNull(context.getSystemService(ActivityManager::class.java))
+        }
         private var automation: UiAutomation? = null
         @Volatile private var connected = false
         private val detail: String get() = status().detail
@@ -115,7 +118,7 @@ object RootCaptureDaemon {
                 if (displayId != Display.DEFAULT_DISPLAY) return
                 windowGeneration.incrementAndGet()
                 cancelCapture()
-                if (screenAvailable()) scheduleForeground()
+                scheduleForeground()
             }
         }
 
@@ -181,32 +184,25 @@ object RootCaptureDaemon {
 
         private fun onUiEvent(type: Int, packageName: String) {
             if (!connected || !isReady() || stopping.get()) return
-            if (!screenAvailable()) { cancelCapture(); return }
+            // Only debounce metadata here. Query the authenticated host after the debounce,
+            // not on each content event and never on the UI callback thread.
             if (type and WINDOW_EVENTS != 0) {
-                // Window metadata, not UI text, determines whether an unsupported event was merely
-                // an IME/overlay or an actual foreground transition. No system UI tree is serialized.
-                val foreground = foregroundPackage()
-                if (foreground == null || !OrderPagePolicy.isSupportedPackage(foreground)) {
-                    cancelCapture()
-                    return
-                }
-                schedule(foreground)
+                scheduleForeground()
             } else if (OrderPagePolicy.isSupportedPackage(packageName)) {
                 schedule(packageName)
             }
         }
 
         private fun scheduleForeground() {
-            if (!connected || !isReady() || !screenAvailable() || stopping.get()) return
-            foregroundPackage()?.takeIf { OrderPagePolicy.isSupportedPackage(it) }?.let { schedule(it) }
+            if (connected && isReady() && !stopping.get()) schedule(null)
         }
 
-        private fun schedule(packageName: String) {
+        private fun schedule(packageName: String?) {
             val now = SystemClock.uptimeMillis()
-            if (pendingPackage != packageName) {
+            if (firstEventAt == 0L || (packageName != null && pendingPackage != null && pendingPackage != packageName)) {
                 firstEventAt = now
-                pendingPackage = packageName
             }
+            pendingPackage = packageName
             worker.removeCallbacks(capture)
             worker.postAtTime(capture, minOf(now + DEBOUNCE_MS, firstEventAt + MAX_DEBOUNCE_MS))
         }
@@ -218,7 +214,9 @@ object RootCaptureDaemon {
             captureAfterDelivery = false
         }
 
-        private fun screenAvailable() = power.isInteractive && !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked
+        private fun hostState() = HostScreenState.query(hostUid) {
+            provider.call(HookBridgeContract.METHOD_GET_CAPTURE_STATE, null)
+        }
 
         @Suppress("DEPRECATION")
         private fun foregroundPackage(): String? {
@@ -226,15 +224,13 @@ object RootCaptureDaemon {
             return task.topActivity?.packageName
         }
 
-        private fun isEnabled(): Boolean {
-            val response = providerCall(HookBridgeContract.METHOD_GET_CAPTURE_STATE, null)
-            return response.getBoolean(HookBridgeContract.EXTRA_ENABLED, false)
-        }
-
-        private fun checkedRoot(packageName: String): AccessibilityNodeInfo {
-            check(!stopping.get()) { "Root capture is stopping" }
-            check(screenAvailable()) { "Screen is off or locked" }
-            check(OrderPagePolicy.isSupportedPackage(packageName) && foregroundPackage() == packageName) { "Foreground package changed" }
+        // A null expected package means a foreground transition, not a wildcard for UI reads.
+        // No window or node access occurs before a fresh, affirmative host decision.
+        private fun checkedRoot(expectedPackage: String?): AccessibilityNodeInfo? {
+            if (!isReady() || hostState() != HostScreenState.AVAILABLE) return null
+            val packageName = foregroundPackage() ?: return null
+            if (expectedPackage != null && packageName != expectedPackage) return null
+            if (!OrderPagePolicy.isSupportedPackage(packageName)) return null
             val ui = checkNotNull(automation)
             val windows = ui.windows
             try {
@@ -255,20 +251,21 @@ object RootCaptureDaemon {
         }
 
         private fun captureTree() {
-            val packageName = pendingPackage ?: return
+            val expectedPackage = pendingPackage
             pendingPackage = null
             firstEventAt = 0
-            if (!isReady() || !screenAvailable() || foregroundPackage() != packageName) return
+            if (!isReady()) return
             if (deliveryInFlight) { captureAfterDelivery = true; return }
             try {
-                val tree = guarded {
-                    if (!isEnabled()) { shutdown("capture disabled by host"); return@guarded null }
-                    val root = checkedRoot(packageName)
+                val generation = windowGeneration.get()
+                val tree = guarded("order-tree-read") {
+                    val root = checkedRoot(expectedPackage) ?: return@guarded null
                     try { UiTreeSerializer.fromAccessibilityNode(root) } finally { recycle(root) }
                 } ?: return
-                val after = checkedRoot(packageName)
+                val packageName = tree.appPackage
+                val after = checkedRoot(packageName) ?: return
                 recycle(after)
-                check(tree.appPackage == packageName) { "Serialized package changed" }
+                if (windowGeneration.get() != generation) return
                 val extras = Bundle().apply {
                     putString(HookBridgeContract.EXTRA_APP_PKG, packageName)
                     putString(HookBridgeContract.EXTRA_RAW_PAYLOAD, tree.json)
@@ -284,7 +281,11 @@ object RootCaptureDaemon {
                 } finally { parcel.recycle() }
                 deliveryInFlight = true
                 deliveries.execute {
-                    val result = runCatching { providerCall(HookBridgeContract.METHOD_ORDER_TREE, extras) }
+                    val result = runCatching {
+                        if (isReady() && generation == windowGeneration.get()) {
+                            providerCall(HookBridgeContract.METHOD_ORDER_TREE, extras)
+                        }
+                    }
                     worker.post {
                         deliveryInFlight = false
                         if (result.isFailure) fail("order-tree-delivery", result.exceptionOrNull()!!)
@@ -304,20 +305,22 @@ object RootCaptureDaemon {
             check(isReady()) { detail }
             require(OrderPagePolicy.isSupportedPackage(packageName)) { "Unsupported screenshot package" }
             require(contentHash.length == 64 && contentHash.all { it in '0'..'9' || it in 'a'..'f' }) { "Invalid expected order content hash" }
-            check(isEnabled()) { "Automatic capture is disabled" }
             val generation = windowGeneration.get()
-            val before = checkedRoot(packageName)
+            val before = checkNotNull(checkedRoot(packageName)) { "screenshot-before: screen or package changed" }
             val window = before.windowId
             val bounds = try {
                 checkOrderHash(before, contentHash)
                 RootCaptureWindows.screenshotBounds(checkNotNull(automation), before)
             } finally { recycle(before) }
+            check(generation == windowGeneration.get() && hostState() == HostScreenState.AVAILABLE) {
+                "screenshot-read: window or host-screen changed"
+            }
             val bitmap = checkNotNull(automation?.takeScreenshot()) { "Root screenshot unavailable" }
             try {
                 check(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= bitmap.width && bounds.bottom <= bitmap.height) {
                     "Screenshot bounds do not match the default display"
                 }
-                val after = checkedRoot(packageName)
+                val after = checkNotNull(checkedRoot(packageName)) { "screenshot-after: screen or package changed" }
                 try {
                     checkOrderHash(after, contentHash)
                     check(after.windowId == window && RootCaptureWindows.screenshotBounds(checkNotNull(automation), after) == bounds &&
@@ -327,13 +330,13 @@ object RootCaptureDaemon {
                 val bytes = try { RootScreenshotCompressor.compress(cropped) }
                     finally { if (cropped !== bitmap) cropped.recycle() }
                 // Encoding may take time too. Never attach data after a foreground/lock transition.
-                val finalRoot = checkedRoot(packageName)
+                val finalRoot = checkNotNull(checkedRoot(packageName)) { "screenshot-encode: screen or package changed" }
                 try {
                     checkOrderHash(finalRoot, contentHash)
                     check(finalRoot.windowId == window && RootCaptureWindows.screenshotBounds(checkNotNull(automation), finalRoot) == bounds &&
                         windowGeneration.get() == generation) { "Foreground window changed while encoding" }
                 } finally { recycle(finalRoot) }
-                check(isEnabled()) { "Automatic capture was disabled during screenshot" }
+                check(hostState() == HostScreenState.AVAILABLE) { "host-screen: no permission to return screenshot" }
                 check(bytes.size <= RootOrderGrabber.MAX_SCREENSHOT_BYTES) { "Screenshot exceeds 400 KiB" }
                 return bytes
             } finally { bitmap.recycle() }
@@ -399,7 +402,7 @@ object RootCaptureDaemon {
                             val active = AtomicBoolean(true)
                             var result: Result<ByteArray>? = null
                             worker.post {
-                                if (active.get()) result = runCatching { guarded { screenshot(packageName, contentHash) } }
+                                if (active.get()) result = runCatching { guarded("order-screenshot") { screenshot(packageName, contentHash) } }
                                 done.countDown()
                             }
                             if (done.await(9, TimeUnit.SECONDS)) {
@@ -453,12 +456,16 @@ object RootCaptureDaemon {
                 try {
                     RootDaemonBootstrap.validateHost(context, hostUid, apk)
                     check(RootCaptureProtocol.apkIdentity(apk) == identity) { "Host APK changed" }
-                    if (!isEnabled()) { worker.post { shutdown("capture disabled by host") }; return@execute }
+                    val state = hostState()
+                    if (state == HostScreenState.DISABLED) {
+                        worker.post { shutdown("capture disabled by host") }
+                        return@execute
+                    }
                     sendHeartbeat(true)
                     worker.post {
                         if (connected && !stopping.get()) {
                             health.heartbeatSucceeded(SystemClock.uptimeMillis())
-                            scheduleForeground()
+                            if (state == HostScreenState.BLOCKED) cancelCapture() else scheduleForeground()
                         }
                     }
                 } catch (error: Throwable) {
@@ -473,8 +480,9 @@ object RootCaptureDaemon {
         private fun sendHeartbeat(ok: Boolean) {
             providerCall(HookBridgeContract.METHOD_ROOT_HEARTBEAT, Bundle().apply {
                 putBoolean(HookBridgeContract.RESULT_OK, ok && connected && !stopping.get())
-                putString(HookBridgeContract.EXTRA_RAW_PAYLOAD, RootDiagnostics.sanitize(detail).take(240))
-                if (!ok) putString(HookBridgeContract.RESULT_ERROR, RootDiagnostics.sanitize(detail).take(240))
+                val summary = RootDiagnostics.shorten(RootDiagnostics.sanitize(detail), 240)
+                putString(HookBridgeContract.EXTRA_RAW_PAYLOAD, summary)
+                if (!ok) putString(HookBridgeContract.RESULT_ERROR, summary)
                 putLong(HookBridgeContract.EXTRA_CAPTURED_AT_MS, System.currentTimeMillis())
             })
         }
