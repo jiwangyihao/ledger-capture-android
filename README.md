@@ -81,7 +81,7 @@ SYNC_CHECK_ONLY=1 ./scripts/sync-upstream.sh
 
 ## Root 启动诊断
 
-状态页的「Root 启动诊断 / 重试」可查看、复制脱敏启动记录：授权命令退出码、实际伴生进程退出码、启动阶段、socket/Binder 失败原因和有界 stderr。刷新状态只读，不重复请求授权；「重试 Root 启动」是显式操作。KSU 的自定义 Root Profile 仍由用户控制，本应用不会修改 UID、capabilities 或 SELinux 策略。
+启动失败时，状态卡优先显示本次伴生进程的退出码、脱敏错误摘要和末尾输出。没有标准错误时会标明是否有标准输出；没有捕获到输出也会明确提示。「Root 启动诊断 / 重试」可查看并复制本次启动的详细记录，包括授权命令、监督进程、启动阶段和 socket 错误。刷新状态不会重复请求授权；重试需要手动确认。应用不修改 KSU 的 Root Profile 或 SELinux 策略。
 
 连接设备后，可只读收集本应用的启动诊断（必须明确指定设备序列号；若 ADB shell 未获 Root，记录会保留失败状态）：
 

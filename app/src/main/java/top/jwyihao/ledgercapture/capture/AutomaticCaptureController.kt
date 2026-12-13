@@ -81,7 +81,7 @@ class AutomaticCaptureController(context: Context, private val configStore: Secu
         if (isEnabled()) mutableState.value = AutomaticCaptureState(
             rootGranted = true,
             running = error.isNullOrBlank(),
-            detail = if (error.isNullOrBlank()) "Root 伴生采集运行中；等待订单页面" else "Root 采集异常: ${error.take(180)}",
+            detail = if (error.isNullOrBlank()) "Root 伴生采集运行中；等待订单页面" else "Root 采集异常: ${RootDiagnostics.shorten(RootDiagnostics.sanitize(error), 240)}",
         )
     }
 

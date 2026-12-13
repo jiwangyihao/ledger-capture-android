@@ -61,4 +61,22 @@ class RootShellTest {
         assertFalse(message.contains("private-value"))
         assertTrue(message.contains("suppressed: IllegalStateException: release denied EPERM"))
     }
+
+    @Test fun `a long wrapper and nested message keep the actual cause and final text`() {
+        val original = IOException("EACCES " + "stack detail ".repeat(1500) + "final frame")
+        val wrapper = IllegalStateException("stage entry " + "outer ".repeat(500), original)
+        val card = RootDiagnostics.shorten(RootDiagnostics.describe(InvocationTargetException(wrapper)), 340)
+        assertTrue(card, "IllegalStateException: stage entry" in card)
+        assertTrue(card, "IOException: EACCES" in card && card.endsWith("final frame"))
+        assertTrue(card.length <= 340)
+    }
+
+    @Test fun `authorization schemes and quoted values are redacted without swallowing the next line`() {
+        val text = "Authorization: Bearer sample-private-auth\r\n" +
+            "cookie: sample-private-cookie\npassword='sample-private password'\n" +
+            "{\"raw_payload\":\"sample-private order\"}\nCaused by: java.io.IOException: EACCES"
+        val safe = RootDiagnostics.sanitize(text)
+        assertFalse("sample-private" in safe)
+        assertTrue(safe.endsWith("Caused by: java.io.IOException: EACCES"))
+    }
 }

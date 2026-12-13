@@ -31,7 +31,7 @@ out=$(mktemp -d "$parent/ledger-root-diagnostics.XXXXXX")
 command='id; printf "SELinux="; getenforce
 base=/data/user/0/top.jwyihao.ledgercapture/files/root-launch
 if [ ! -d "$base" ]; then printf "No launch diagnostic directory (older build or no attempt).\n"; exit 0; fi
-for name in result status daemon-exit stderr stderr-tail; do
+for name in result status daemon-exit stderr stderr-tail stdout stdout-tail; do
     find "$base" -maxdepth 2 -type f -name "$name" -exec /system/bin/sh -c '\''for file do printf "\n--- %s ---\n" "$file"; tail -c 16384 "$file"; printf "\n"; done'\'' sh {} +
 done'
 set +e

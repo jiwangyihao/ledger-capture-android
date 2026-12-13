@@ -13,34 +13,37 @@ internal class RootLaunch private constructor(
     private val status = File(directory, "status")
     private val daemonExit = File(directory, "daemon-exit")
     private val stderr = File(directory, "stderr")
-    private val stderrTail = File(directory, "stderr-tail")
+    private val stdout = File(directory, "stdout")
     private val result = File(directory, "result")
 
     fun command(uid: Int, apk: String, deadlineSeconds: Long, tools: Tools = Tools()): String {
         val q = RootShell::quote
-        val redactor = """sed -E 's/(([Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Aa][Ii][Rr][Ii][Nn][Gg]|orderId|contentHash)[=: ]+)[^ ,;]+/\1[redacted]/g; s/[A-Za-z0-9_+=\/-]{80,}/[redacted-long-token]/g'"""
+        val entry = RootCaptureDaemon::class.java.name
         val exitTrap = """rc=${'$'}?; printf 'supervisor_exit=%s\n' "${'$'}rc" >> ${q(status.path)}"""
         val supervisor = """
             trap '' HUP
             trap ${q(exitTrap)} EXIT
             printf 'supervisor_pid=%s\n' "${'$'}${'$'}" >> ${q(status.path)}
-            (
-                CLASSPATH=${q(apk)} ${q(tools.appProcess)} ${q(tools.processDirectory)} --nice-name=ledger-capture-root ${q("top.jwyihao.ledgercapture.capture.RootCaptureDaemon")} ${q(uid.toString())} ${q(apk)} >/dev/null &
-                child=${'$'}!
-                printf 'daemon_pid=%s\n' "${'$'}child" >> ${q(status.path)}
-                wait "${'$'}child"
-                rc=${'$'}?
-                printf '%s\n' "${'$'}rc" > ${q(daemonExit.path)}
-                printf 'daemon_exit=%s\n' "${'$'}rc" >> ${q(status.path)}
-                exit "${'$'}rc"
-            ) 2>&1 | {
-                # Retain only a bounded bootstrap prefix, then keep draining to avoid SIGPIPE.
-                # No order/pairing arguments or environment dumps are part of this invocation.
-                head -c ${RootDiagnostics.LIMIT} | $redactor | head -c ${RootDiagnostics.LIMIT} > ${q(stderr.path)}
-                tail -c 4096 | $redactor | head -c 4096 > ${q(stderrTail.path)}
+            collect() {
+                sed -E ${q(RootDiagnostics.streamFilter)} | {
+                    head -c ${RootDiagnostics.LIMIT} > "${'$'}1"
+                    tail -c 4096 > "${'$'}1-tail"
+                }
             }
+            # fd 3 goes to the stdout reader. The inner pipe gets only child stderr,
+            # including exec/linker failures before Kotlin main has run.
+            {
+                (
+                    CLASSPATH=${q(apk)} ${q(tools.appProcess)} ${q(tools.processDirectory)} --nice-name=ledger-capture-root ${q(entry)} ${q(uid.toString())} ${q(apk)} >&3 3>&- &
+                    child=${'$'}!
+                    printf 'daemon_pid=%s\n' "${'$'}child" >> ${q(status.path)}
+                    wait "${'$'}child"
+                    printf '%s\n' "${'$'}?" > ${q(daemonExit.path)}
+                ) 2>&1 | collect ${q(stderr.path)}
+            } 3>&1 | collect ${q(stdout.path)}
             [ -s ${q(daemonExit.path)} ] || exit 125
             read -r rc < ${q(daemonExit.path)}
+            printf 'daemon_exit=%s\n' "${'$'}rc" >> ${q(status.path)}
             exit "${'$'}rc"
         """.trimIndent()
         return """
@@ -53,6 +56,7 @@ internal class RootLaunch private constructor(
             [ "${'$'}observed_uid" = 0 ] || exit 77
             [ "${'$'}(date +%s)" -le $deadlineSeconds ] || { echo 'LC_ROOT authorization_deadline_exceeded' >&2; exit 124; }
             [ -x ${q(tools.appProcess)} ] || { echo 'app_process: missing or not executable' >&2; exit 126; }
+            ( : < ${q(apk)} ) || { echo 'base APK: cannot open CLASSPATH input' >&2; exit 66; }
             # Report selected profile, never change UID, namespace, capabilities or SELinux.
             if [ -r /proc/self/attr/current ]; then
                 IFS= read -r domain < /proc/self/attr/current
@@ -83,35 +87,23 @@ internal class RootLaunch private constructor(
     }
 
     fun record(output: RootShell.Output) {
-        val summary = output.diagnostic().substringBefore(" stderr=")
-        result.writeText(RootDiagnostics.sanitize("attempt=$attempt\napk_identity=$identity\n$summary\n" +
-            output.stdout.toString(Charsets.UTF_8) + "\nstderr=" + output.stderr))
+        val shellOutput = output.stdout.toString(Charsets.UTF_8).replace(" attempt=$attempt", "")
+        result.writeText(RootDiagnostics.sanitize(output.diagnostic() + "\n" + shellOutput))
     }
 
-    fun evidence(): String = RootDiagnostics.sanitize(buildString {
-        append("attempt=$attempt apk_identity=$identity\n")
-        for ((file, budget) in listOf(status to 768, result to 1536, stderr to 2048, stderrTail to 2048)) {
-            if (file.exists()) append(file.name).append(": ").append(file.inputStream().use { input ->
-                val bytes = ByteArray(budget)
-                var count = 0
-                while (count < bytes.size) {
-                    val size = input.read(bytes, count, bytes.size - count)
-                    if (size < 0) break
-                    count += size
-                }
-                String(bytes, 0, count, Charsets.UTF_8)
-            }).append('\n')
-        }
-    })
+    fun evidence(expanded: Boolean = true): String = RootLaunchEvidence(directory).render(expanded)
 
-    fun hasExited(): Boolean = daemonExit.length() > 0
+    // A child exit alone races both pipe drains. The supervisor trap runs after both have closed.
+    fun hasExited(): Boolean = status.isFile && status.useLines { lines ->
+        lines.any { it.startsWith("supervisor_exit=") && it.substringAfter('=').toIntOrNull() != null }
+    }
     fun rootObserved(output: RootShell.Output): Boolean = output.stdout.toString(Charsets.UTF_8)
         .lineSequence().any { it == "LC_ROOT uid=0 attempt=$attempt" }
 
     data class Tools(val appProcess: String = "/system/bin/app_process", val processDirectory: String = "/system/bin")
 
     companion object {
-        const val REVISION = "supervised-v031-1"
+        const val REVISION = "supervised-v031-2"
         fun attemptKey(identity: String) = "$REVISION:$identity"
         fun shouldAttempt(previous: String?, identity: String): Boolean = previous != attemptKey(identity)
         fun create(root: File, identity: String): RootLaunch {
@@ -124,7 +116,7 @@ internal class RootLaunch private constructor(
             val directory = File(root, attempt)
             check(directory.mkdir()) { "Cannot create root attempt" }
             privatePermissions(directory, true)
-            for (name in listOf("status", "daemon-exit", "stderr", "stderr-tail", "result")) {
+            for (name in listOf("status", "daemon-exit", "stderr", "stderr-tail", "stdout", "stdout-tail", "result")) {
                 val file = File(directory, name)
                 check(file.createNewFile()) { "Cannot precreate root diagnostic" }
                 privatePermissions(file, false)

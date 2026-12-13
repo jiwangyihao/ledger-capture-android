@@ -212,7 +212,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         binding.tvCaptureDetail.text = getString(
                             R.string.capture_detail,
-                            safeStatusDetail(state.detail),
+                            safeStatusDetail(state.detail, maxChars = 8192),
                         )
                     }
                 }

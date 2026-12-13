@@ -418,7 +418,7 @@ object RootCaptureDaemon {
             output.writeInt(RootCaptureProtocol.VERSION)
             output.writeUTF(identity)
             output.writeBoolean(running)
-            output.writeUTF(RootDiagnostics.sanitize(replyDetail).take(240))
+            output.writeUTF(RootDiagnostics.shorten(RootDiagnostics.sanitize(replyDetail), 240))
             output.writeInt(bytes?.size ?: 0)
             bytes?.let { output.write(it) }
             output.flush()
